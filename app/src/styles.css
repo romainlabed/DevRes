@@ -137,7 +137,7 @@ input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px;
 .nav.active { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
 .nav.active::before { content: ""; position: absolute; left: -12px; top: 8px; bottom: 8px; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent-grad); }
 .nav .count { margin-left: auto; font-size: 11px; padding: 1px 7px; border-radius: 20px; background: var(--accent-grad); color: #fff; font-weight: 600; }
-.sidebar .foot { margin-top: auto; padding: 10px; color: var(--text-3); font-size: 11.5px; display: flex; justify-content: space-between; align-items: center; }
+.sidebar .foot { padding: 6px 10px 0; color: var(--text-3); font-size: 11.5px; display: flex; justify-content: space-between; align-items: center; }
 
 .main { overflow-y: auto; padding: 8px 28px 40px; user-select: text; }
 .page { max-width: 1280px; margin: 0 auto; animation: rise .25s ease; }
