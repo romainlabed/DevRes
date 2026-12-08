@@ -14,7 +14,7 @@ Le projet est côté Windows (`E:\ProjectDev\DevRes`). Depuis WSL, tout se lance
 3. Agent : ses tests sont du code Linux. On compile sans exécuter côté Windows, puis on lance le binaire de test dans WSL :
    ```bash
    cd /mnt/e/ProjectDev/DevRes/agent && cmd.exe /c "cargo test --no-run --target x86_64-unknown-linux-musl"
-   $(find target/x86_64-unknown-linux-musl/debug -name 'devres_agent-*' -type f ! -name '*.d' -newer src/main.rs | head -1)
+   # lancer le binaire indiqué par cargo sur la ligne « Executable unittests src\main.rs (...) », chemin converti en / (ex. target/x86_64-unknown-linux-musl/debug/build/devres-agent/<hash>/out/devres_agent-<hash>)
    ```
 4. App de debug : `cd app && cmd.exe /c "npx tauri build --debug --no-bundle"` → `app\src-tauri\target\debug\devres.exe`.
 
@@ -23,3 +23,4 @@ Le projet est côté Windows (`E:\ProjectDev\DevRes`). Depuis WSL, tout se lance
 - Ne jamais lancer l'app de test sur le vrai profil : `DEVRES_DATA_DIR` pointe vers un dossier isolé (voir skill `verifier-ui`).
 - PowerShell 5.1 : pas d'opérateur `??`, scripts .ps1 en ASCII, vérifier `$LASTEXITCODE` (les outils natifs écrivent sur stderr sans échouer).
 - `sudo` dans WSL est refusé en mode auto : tester l'agent avec des commandes en lecture seule.
+- `failed to build app` sans autre détail : l'app de debug est encore ouverte et verrouille `devres.exe`. Ne fermer que l'instance de debug, jamais l'app installée : `Get-Process devres | ? { $_.Path -like 'E:\ProjectDev\*' } | Stop-Process -Force`.

@@ -33,6 +33,14 @@ for (const theme of (process.env.SHOTS_THEMES ?? "dark,light").split(",")) {
     const file = join(out, `${theme}-${i}-${name.replace(/[^\w]+/g, "_")}.png`);
     writeFileSync(file, Buffer.from(shot.result.data, "base64"));
     console.log(file);
+    const scroll = process.env.SHOTS_SCROLL; // "1": also capture the page bottom; a CSS selector: scroll it into view
+    if (scroll) {
+      await evalJs(scroll === "1" ? "document.querySelector('.main').scrollTo(0, 1e6)" : `[...document.querySelectorAll(${JSON.stringify(scroll)})].pop()?.scrollIntoView()`);
+      await sleep(500);
+      const s2 = await send("Page.captureScreenshot", { format: "png" });
+      writeFileSync(file.replace(/\.png$/, "-bottom.png"), Buffer.from(s2.result.data, "base64"));
+      await evalJs("document.querySelector('.main').scrollTo(0, 0)");
+    }
   }
 }
 const errors = await evalJs("JSON.stringify(window.__errors ?? [])");
