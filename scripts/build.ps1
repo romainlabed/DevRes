@@ -15,7 +15,6 @@ $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
 
 Push-Location (Join-Path $PSScriptRoot "..\app")
 Exec { npm ci }
-Exec { npx tauri icon icon.svg }
-Remove-Item -Recurse -Force src-tauri\icons\android, src-tauri\icons\ios -ErrorAction SilentlyContinue
+# icons are committed; regenerate them by hand (npx tauri icon icon.svg) only when icon.svg changes
 Exec { npx tauri build }
 Pop-Location
