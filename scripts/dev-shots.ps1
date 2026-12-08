@@ -9,6 +9,7 @@ if (-not (Test-Path "$data\settings.json")) {
 }
 $exe = Join-Path $PSScriptRoot "..\app\src-tauri\target\debug\devres.exe"
 $env:DEVRES_DATA_DIR = $data
+$env:WEBVIEW2_USER_DATA_FOLDER = "$data\webview"  # own WebView2 process, even if the installed app runs
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9223"
 $p = Start-Process $exe -PassThru
 $boot = if ($env:SHOTS_BOOT) { [int]$env:SHOTS_BOOT } else { 12 }

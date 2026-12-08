@@ -13,6 +13,7 @@ L'app est une WebView2 : on l'ouvre avec un port de debug et un script Node pilo
 2. Captures de toutes les pages, clair + sombre :
    `powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'E:\ProjectDev\DevRes\scripts\dev-shots.ps1'`
    - Données isolées dans `%TEMP%\devres-test` (`settings.json` créé avec autostart et alertes coupés) via `DEVRES_DATA_DIR`.
+   - Si DevRes est installé et ouvert, l'instance de test tourne quand même : avec `DEVRES_DATA_DIR`, l'app saute le verrou d'instance unique, et `WEBVIEW2_USER_DATA_FOLDER` (dans `dev-shots.ps1`) lui donne son propre processus WebView2. Sans ce dossier, la WebView rejoint celle de l'app installée et le port de debug ne répond pas. Ne jamais fermer l'app installée de l'utilisateur.
    - Port `9223` via `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9223`.
    - Options : `SHOTS_ONLY` (pages), `SHOTS_THEMES`, `SHOTS_WAIT`, `SHOTS_BOOT` (secondes avant capture, 12 par défaut).
    - PNG dans `%TEMP%\devres-shots`, lisibles depuis WSL dans `/mnt/c/Users/romai/AppData/Local/Temp/devres-shots/`.
