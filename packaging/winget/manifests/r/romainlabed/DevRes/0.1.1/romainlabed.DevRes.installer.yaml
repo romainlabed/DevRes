@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
+PackageIdentifier: romainlabed.DevRes
+PackageVersion: 0.1.1
+InstallerType: nullsoft
+Scope: user
+InstallModes:
+  - silent
+  - silentWithProgress
+UpgradeBehavior: install
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/romainlabed/DevRes/releases/download/v0.1.1/DevRes_0.1.1_x64-setup.exe
+    InstallerSha256: E753F98FEBBF91AA3DEDA23E76D0785487DA4340106303A1F33F118BED124E0B
+ManifestType: installer
+ManifestVersion: 1.9.0
