@@ -7,12 +7,43 @@ use serde_json::{json, Value};
 
 const SERVICE: &str = "DevRes";
 
+/// Smallest model that does this job well: reading a JSON snapshot and ranking a few recommendations.
 pub fn default_model(provider: &str) -> &'static str {
     match provider {
-        "openai" => "gpt-5",
-        "ollama" => "llama3.2",
-        _ => "claude-opus-5-5",
+        "openai" => "gpt-6-luna",
+        "ollama" => "qwen3:4b",
+        _ => "claude-haiku-5-5",
     }
+}
+
+/// Claude models that accept server-side `fallbacks: "default"` (Haiku 5.5 does not: the field would 400).
+const CLAUDE_FALLBACK_MODELS: &[&str] = &["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"];
+
+fn claude_body(model: &str, system: String, user: &str) -> (Value, bool) {
+    let mut body = json!({
+        "model": model,
+        "max_tokens": 16000,
+        "thinking": { "type": "adaptive" },
+        "output_config": { "effort": "low", "format": { "type": "json_schema", "schema": schema() } },
+        "system": system,
+        "messages": [{ "role": "user", "content": user }],
+    });
+    let fallback = CLAUDE_FALLBACK_MODELS.contains(&model);
+    if fallback {
+        body["fallbacks"] = json!("default");
+    }
+    (body, fallback)
+}
+
+/// Models installed in the local Ollama (GET /api/tags).
+pub fn ollama_models(url: &str) -> Result<Vec<String>, String> {
+    let v: Value = ureq::get(&format!("{}/api/tags", url.trim_end_matches('/')))
+        .call()
+        .map_err(|e| e.to_string())?
+        .body_mut()
+        .read_json()
+        .map_err(|e| e.to_string())?;
+    Ok(v["models"].as_array().into_iter().flatten().filter_map(|m| m["name"].as_str().map(String::from)).collect())
 }
 
 pub fn set_key(provider: &str, key: &str) -> Result<(), String> {
@@ -148,20 +179,12 @@ pub fn analyze(st: &State, cfg: &Ai, lang: &str) -> Result<Value, String> {
     let text = match cfg.provider.as_str() {
         "claude" => {
             let k = key("claude")?;
-            let body = json!({
-                "model": model,
-                "max_tokens": 16000,
-                "thinking": { "type": "adaptive" },
-                "output_config": { "effort": "low", "format": { "type": "json_schema", "schema": schema() } },
-                "fallbacks": "default",
-                "system": system_prompt(lang),
-                "messages": [{ "role": "user", "content": user }],
-            });
-            let v = post("https://api.anthropic.com/v1/messages", &[
-                ("x-api-key", &k),
-                ("anthropic-version", "2026-10-21"),
-                ("anthropic-beta", "server-side-fallback-2026-07-01"),
-            ], &body)?;
+            let (body, fallback) = claude_body(&model, system_prompt(lang), &user);
+            let mut headers = vec![("x-api-key", k.as_str()), ("anthropic-version", "2026-10-21")];
+            if fallback {
+                headers.push(("anthropic-beta", "server-side-fallback-2026-07-01"));
+            }
+            let v = post("https://api.anthropic.com/v1/messages", &headers, &body)?;
             if v["stop_reason"] == "refusal" {
                 return Err(format!("refusal: {}", v["stop_details"]["explanation"].as_str().unwrap_or("declined")));
             }
@@ -191,4 +214,17 @@ pub fn analyze(st: &State, cfg: &Ai, lang: &str) -> Result<Value, String> {
     out["model"] = json!(model);
     out["provider"] = json!(cfg.provider);
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallbacks_only_where_supported() {
+        let (b, f) = claude_body("claude-haiku-5-5", String::new(), "x");
+        assert!(!f && b.get("fallbacks").is_none());
+        let (b, f) = claude_body("claude-sonnet-5-5", String::new(), "x");
+        assert!(f && b["fallbacks"] == "default");
+    }
 }

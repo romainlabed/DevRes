@@ -122,6 +122,7 @@ pub fn run() {
             commands::scanning,
             commands::get_scan,
             commands::ai_has_key,
+            commands::ai_ollama_models,
             commands::ai_set_key,
             commands::ai_preview,
             commands::ai_analyze,

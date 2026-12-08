@@ -338,3 +338,6 @@ pre.json { margin: 0; max-height: 360px; overflow: auto; background: var(--surfa
 .reco h4 { margin: 0 0 6px; font-size: 14px; display: flex; align-items: center; gap: 8px; }
 .reco p { margin: 0; color: var(--text-2); line-height: 1.5; }
 .summary { font-size: 14px; line-height: 1.6; padding: 16px; border-radius: 12px; background: var(--accent-soft); }
+
+.model-note { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); font-size: 12.5px; }
+.model-note p { margin: 6px 0 0; color: var(--text-2); line-height: 1.45; }

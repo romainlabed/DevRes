@@ -302,6 +302,11 @@ pub fn get_scan(st: tauri::State<State>, key: String) -> Option<Value> {
 // ---------- AI ----------
 
 #[tauri::command]
+pub async fn ai_ollama_models(url: String) -> R<Vec<String>> {
+    tauri::async_runtime::spawn_blocking(move || ai::ollama_models(&url)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub fn ai_has_key(provider: String) -> bool {
     provider == "ollama" || ai::has_key(&provider)
 }
