@@ -63,6 +63,16 @@ pub async fn get_candidates(app: AppHandle) -> R<Value> {
     blocking(app, |st| Ok(candidates::compute(st))).await
 }
 
+#[tauri::command]
+pub fn log_cleanup(st: tauri::State<State>, kind: String, label: String, gain: u64) -> R<()> {
+    history::add_cleanup(&st.db.lock().unwrap(), &kind, &label, gain).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn cleanups(st: tauri::State<State>, secs: i64) -> R<Vec<Value>> {
+    history::cleanups(&st.db.lock().unwrap(), secs).map_err(|e| e.to_string())
+}
+
 // ---------- WSL ----------
 
 #[tauri::command]
@@ -267,9 +277,10 @@ pub fn start_scan(app: AppHandle, target: String) {
         let result: R<(String, Value)> = if let Some(d) = target.strip_prefix("caches:") {
             agent::oneshot(d, json!({ "cmd": "caches" })).map(|v| (target.clone(), v))
         } else if let Some(d) = target.strip_prefix("wsl:") {
-            agent::oneshot(d, json!({ "cmd": "du", "path": "/", "depth": 4 })).map(|v| (format!("scan:{target}"), v))
+            agent::oneshot(d, json!({ "cmd": "du", "path": "/" })).map(|v| (format!("scan:{target}"), v))
         } else {
-            Ok((format!("scan:{target}"), scan::scan(Path::new(&target), 4, &excl, &progress)))
+            let used = crate::winsys::volumes().into_iter().find(|v| v.mount == target).map(|v| v.total - v.free).unwrap_or(0);
+            Ok((format!("scan:{target}"), scan::scan(Path::new(&target), used / scan::MAP_CELLS, &excl, &progress)))
         };
         done.store(true, Ordering::Relaxed);
         let err = match &result {
@@ -287,6 +298,21 @@ pub fn start_scan(app: AppHandle, target: String) {
 #[tauri::command]
 pub fn scan(app: AppHandle, target: String) {
     start_scan(app, target)
+}
+
+/// Scans one folder on demand, when the file map zooms into a folder the stored scan merged. Not saved.
+/// `size` is the folder's known size: the zoomed map draws it on the whole area.
+#[tauri::command]
+pub async fn scan_dir(app: AppHandle, distro: Option<String>, path: String, size: u64) -> R<Value> {
+    let min = size / scan::MAP_CELLS;
+    blocking(app, move |st| match distro {
+        Some(d) => agent::oneshot(&d, json!({ "cmd": "du", "path": path, "min": min })),
+        None => {
+            let excl = st.settings.read().unwrap().exclusions.clone();
+            Ok(scan::scan(Path::new(&path), min, &excl, &AtomicU64::new(0)))
+        }
+    })
+    .await
 }
 
 #[tauri::command]

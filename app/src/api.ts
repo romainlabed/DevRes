@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 
 // ---------- types (mirror of the Rust JSON) ----------
 export type WinMem = { total: number; available: number; used: number; standby: number; modified: number; committed: number; commit_limit: number; compressed: number; vmmem: number };
-export type ProcGroup = { name: string; count: number; mem: number };
+export type WinProc = { pid: number; mem: number; cpu: number; secs: number };
+export type ProcGroup = { name: string; count: number; mem: number; cpu: number; procs: WinProc[] };
 export type Distro = { name: string; running: boolean; version: number; default: boolean };
 export type LinuxProc = { pid: number; name: string; cmd: string; rss: number; cpu: number };
 export type LinuxGroup = { name: string; count: number; rss: number; cpu: number; procs: LinuxProc[] };
@@ -45,6 +46,7 @@ export type Settings = {
   alerts: { enabled: boolean; wsl_total_gb: number; wsl_cache_gb: number; disk_free_pct: number; vhdx_bloat_gb: number };
   retention_days: number;
   ai: { provider: "claude" | "openai" | "ollama"; model: string; ollama_url: string; masking: "strict" | "args" };
+  ignored: string[];
 };
 export type Action =
   | { type: "drop_caches" }
@@ -54,17 +56,20 @@ export type Action =
   | { type: "compact"; path: string }
   | { type: "clean"; distro: string; path: string };
 export type Candidate = { id: string; kind: string; resource: "ram" | "disk"; label: string; detail: string; gain: number; idle_secs: number | null; action: Action };
-export type TreeNode = { name: string; path: string | null; size: number; children?: TreeNode[] };
+export type TreeNode = { name: string; path: string | null; size: number; dir?: boolean; children?: TreeNode[] };
 export type Sample = { ts: number; win_used: number; win_total: number; standby: number; compressed: number; wsl_real: number; wsl_cache: number; docker_mem: number };
 
-export const call = <T = unknown>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args);
+// Hook for the README recordings (scripts/demo): the capture script defines it to anonymize paths and names. Never set by the app.
+const demo = <T,>(v: T): T => ((window as { __devresDemo?: (v: unknown) => unknown }).__devresDemo?.(v) as T) ?? v;
+
+export const call = <T = unknown>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args).then(demo);
 
 // ---------- live snapshot ----------
 export function useSnapshot(): Snapshot | null {
   const [snap, setSnap] = useState<Snapshot | null>(null);
   useEffect(() => {
     call<Snapshot | null>("get_snapshot").then((s) => s && setSnap(s));
-    const un = listen<Snapshot>("snapshot", (e) => setSnap(e.payload));
+    const un = listen<Snapshot>("snapshot", (e) => setSnap(demo(e.payload)));
     return () => { un.then((f) => f()); };
   }, []);
   return snap;
@@ -72,7 +77,7 @@ export function useSnapshot(): Snapshot | null {
 
 export function useEvent<T>(name: string, fn: (p: T) => void) {
   useEffect(() => {
-    const un = listen<T>(name, (e) => fn(e.payload));
+    const un = listen<T>(name, (e) => fn(demo(e.payload)));
     return () => { un.then((f) => f()); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [name]);

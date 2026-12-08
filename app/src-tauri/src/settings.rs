@@ -68,6 +68,8 @@ pub struct Settings {
     pub alerts: Alerts,
     pub retention_days: u32,
     pub ai: Ai,
+    /// cleanup suggestions the user chose to never see again (candidate ids)
+    pub ignored: Vec<String>,
 }
 
 impl Default for Settings {
@@ -87,6 +89,7 @@ impl Default for Settings {
             alerts: Alerts::default(),
             retention_days: 90,
             ai: Ai::default(),
+            ignored: Vec::new(),
         }
     }
 }

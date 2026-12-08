@@ -137,6 +137,8 @@ pub fn compute(st: &State) -> Value {
         }
     }
 
+    let ignored = st.settings.read().unwrap().ignored.clone();
+    out.retain(|c| !ignored.iter().any(|i| c["id"].as_str() == Some(i)));
     out.sort_by_key(|c| std::cmp::Reverse(c["gain"].as_u64().unwrap_or(0)));
     json!({ "items": out, "observed_secs": observed })
 }

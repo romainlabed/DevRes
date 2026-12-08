@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { check, Update } from "@tauri-apps/plugin-updater";
-import { Bell, Cpu, Download, HardDrive, History, Monitor, Moon, Palette, Sun } from "lucide-react";
+import { Bell, Cpu, Download, HardDrive, History, Monitor, Moon, Palette, Sun, EyeOff } from "lucide-react";
 import { Settings as S } from "../api";
 import { useSettings, useSnap } from "../App";
 import { useT } from "../i18n";
@@ -84,6 +84,19 @@ export default function Settings() {
             <Setting title={t("dont cache au-dessus de (Go)")}><Num value={s.alerts.wsl_cache_gb} min={0} max={256} onChange={(v) => al({ wsl_cache_gb: v })} /></Setting>
             <Setting title={t("Espace libre sous (%)")}><Num value={s.alerts.disk_free_pct} min={1} max={90} onChange={(v) => al({ disk_free_pct: v })} /></Setting>
             <Setting title={t("Disque virtuel gonflé de plus de (Go)")}><Num value={s.alerts.vhdx_bloat_gb} min={1} max={1024} onChange={(v) => al({ vhdx_bloat_gb: v })} /></Setting>
+          </Card>
+
+          <Card title={t("Suggestions masquées")} icon={<EyeOff size={16} />}>
+            {s.ignored.length === 0 ? <div className="muted" style={{ fontSize: 13 }}>{t("Aucune. Utilisez l'œil barré sur une ligne de Nettoyage pour ne plus la voir.")}</div> : (
+              <div className="list">
+                {s.ignored.map((id) => (
+                  <div className="li" key={id} style={{ padding: "6px 2px" }}>
+                    <span className="grow ellipsis mono" title={id} style={{ fontSize: 12.5 }}>{id.split(":").slice(1).join(":")}</span>
+                    <button className="btn sm" onClick={() => update({ ignored: s.ignored.filter((x) => x !== id) })}>{t("Réafficher")}</button>
+                  </div>
+                ))}
+              </div>
+            )}
           </Card>
 
           <Card title={t("Historique")} icon={<History size={16} />}>

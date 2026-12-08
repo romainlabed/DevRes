@@ -1,6 +1,6 @@
 import { createContext, ReactNode, useContext, useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Bot, Boxes, Cog, Gauge, HardDrive, MemoryStick, Minus, Moon, Scissors, Sliders, Square, Sun, X } from "lucide-react";
+import { Bot, Boxes, Cog, Gauge, HardDrive, MemoryStick, Minus, Moon, BrushCleaning, Sliders, Square, Sun, X } from "lucide-react";
 import { call, Settings, setFormatLang, Snapshot, useSnapshot } from "./api";
 import { LangContext, translate } from "./i18n";
 import { UiProvider } from "./ui";
@@ -74,7 +74,7 @@ export default function App() {
     ["storage", "Stockage", <HardDrive size={18} />],
   ];
   const nav2: [Page, string, ReactNode][] = [
-    ["candidates", "Candidats", <Scissors size={18} />],
+    ["candidates", "Nettoyage", <BrushCleaning size={18} />],
     ["wsl", "Réglages WSL", <Sliders size={18} />],
     ["ai", "Assistant IA", <Bot size={18} />],
   ];

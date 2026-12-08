@@ -1,5 +1,5 @@
-import { createContext, ReactNode, useCallback, useContext, useState } from "react";
-import { AlertTriangle, CheckCircle2, ChevronRight, Loader2, XCircle } from "lucide-react";
+import { createContext, ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { AlertTriangle, ArrowRight, Check, CheckCircle2, ChevronDown, ChevronRight, Loader2, XCircle } from "lucide-react";
 import { ResponsiveContainer, Treemap as RTreemap } from "recharts";
 import { bytes, bytesParts, TreeNode } from "./api";
 import { useT } from "./i18n";
@@ -24,15 +24,19 @@ export function Card({ title, sub, icon, right, children, flush, className = "" 
   );
 }
 
-export function Stat({ label, value, hint, icon, hero }: { label: ReactNode; value: number | null | undefined; hint?: ReactNode; icon?: ReactNode; hero?: boolean }) {
+export function Stat({ label, value, hint, icon, hero, onClick, disabled }: {
+  label: ReactNode; value: number | null | undefined; hint?: ReactNode; icon?: ReactNode; hero?: boolean; onClick?: () => void; disabled?: boolean;
+}) {
   const [v, u] = bytesParts(value);
-  return (
-    <div className={`card stat ${hero ? "hero" : ""}`}>
-      <div className="label">{icon}{label}</div>
+  const body = (
+    <>
+      <div className="label">{icon}{label}{onClick && <ArrowRight size={15} className="go" />}</div>
       <div className="value">{v}<small>{u}</small></div>
       {hint && <div className="hint">{hint}</div>}
-    </div>
+    </>
   );
+  const cls = `card stat ${hero ? "hero" : ""}`;
+  return onClick ? <button type="button" className={`${cls} clickable`} onClick={onClick} disabled={disabled}>{body}</button> : <div className={cls}>{body}</div>;
 }
 
 /** Segmented bar: segments are [value, className]; total is the full width. */
@@ -236,6 +240,47 @@ export function ChartTip({ active, payload, label, fmt }: any) {
           <b>{bytes(p.value)}</b>
         </div>
       ))}
+    </div>
+  );
+}
+
+/** Compact pill that opens a small menu of options (replaces a native <select>). */
+export function PillMenu<T extends string>({ value, options, onChange, label, onOpenChange }: {
+  value: T;
+  options: { value: T; label: ReactNode; hint?: ReactNode; icon?: ReactNode }[];
+  onChange: (v: T) => void;
+  label: string;
+  onOpenChange?: (open: boolean) => void;
+}) {
+  const [open, setOpenState] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const setOpen = (o: boolean) => { setOpenState(o); onOpenChange?.(o); };
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", esc); };
+  }, [open]);
+  const cur = options.find((o) => o.value === value) ?? options[0];
+  return (
+    <div className="pmenu" ref={box}>
+      <button type="button" className={`pmenu-btn ${open ? "open" : ""}`} aria-haspopup="listbox" aria-expanded={open} aria-label={label} title={label} onClick={() => setOpen(!open)}>
+        {cur.icon}{cur.label}<ChevronDown size={13} className="chev-d" />
+      </button>
+      {open && (
+        <div className="pmenu-list" role="listbox" aria-label={label}>
+          {options.map((o) => (
+            <button key={o.value} type="button" role="option" aria-selected={o.value === value} className={`pmenu-item ${o.value === value ? "on" : ""}`}
+              onClick={() => { onChange(o.value); setOpen(false); }}>
+              <span className="pmenu-ic">{o.icon}</span>
+              <span className="grow"><span className="pmenu-l">{o.label}</span>{o.hint && <span className="pmenu-h">{o.hint}</span>}</span>
+              {o.value === value && <Check size={14} className="pmenu-check" />}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

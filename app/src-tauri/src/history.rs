@@ -16,7 +16,8 @@ pub fn open(dir: &Path) -> rusqlite::Result<Connection> {
          CREATE TABLE IF NOT EXISTS activity(
             kind TEXT NOT NULL, key TEXT NOT NULL, label TEXT, first_seen INTEGER, last_seen INTEGER,
             last_active INTEGER, counter REAL, PRIMARY KEY(kind, key));
-         CREATE TABLE IF NOT EXISTS scans(target TEXT PRIMARY KEY, ts INTEGER, data TEXT);",
+         CREATE TABLE IF NOT EXISTS scans(target TEXT PRIMARY KEY, ts INTEGER, data TEXT);
+         CREATE TABLE IF NOT EXISTS cleanups(ts INTEGER NOT NULL, kind TEXT, label TEXT, gain INTEGER);",
     )?;
     Ok(c)
 }
@@ -102,6 +103,20 @@ pub fn observed_secs(c: &Connection) -> i64 {
     c.query_row("SELECT MIN(ts) FROM samples", [], |r| r.get::<_, Option<i64>>(0)).ok().flatten().map(|t| now() - t).unwrap_or(0)
 }
 
+/// Logs a cleanup done from the app (gain is the estimate shown at the time).
+pub fn add_cleanup(c: &Connection, kind: &str, label: &str, gain: u64) -> rusqlite::Result<()> {
+    c.execute("INSERT INTO cleanups(ts, kind, label, gain) VALUES(?1, ?2, ?3, ?4)", params![now(), kind, label, gain as i64]).map(|_| ())
+}
+
+/// Cleanups of the last `secs` seconds, newest first.
+pub fn cleanups(c: &Connection, secs: i64) -> rusqlite::Result<Vec<Value>> {
+    let mut st = c.prepare("SELECT ts, kind, label, gain FROM cleanups WHERE ts >= ?1 ORDER BY ts DESC")?;
+    let rows = st.query_map(params![now() - secs], |r| {
+        Ok(json!({ "ts": r.get::<_, i64>(0)?, "kind": r.get::<_, String>(1)?, "label": r.get::<_, String>(2)?, "gain": r.get::<_, i64>(3)? }))
+    })?;
+    rows.collect()
+}
+
 pub fn save_scan(c: &Connection, target: &str, data: &Value) -> rusqlite::Result<()> {
     c.execute("INSERT OR REPLACE INTO scans VALUES(?1,?2,?3)", params![target, now(), data.to_string()])?;
     Ok(())
@@ -140,6 +155,21 @@ mod tests {
         assert!(idle_secs(&c, "svc", "a").unwrap() >= 1000);
         touch(&c, "svc", "a", "a", 20.0, 1.0, false).unwrap();
         assert!(idle_secs(&c, "svc", "a").unwrap() < 5);
+        drop(c);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn cleanups_are_logged_newest_first() {
+        let dir = std::env::temp_dir().join(format!("devres-cl-{}", std::process::id()));
+        let c = open(&dir).unwrap();
+        add_cleanup(&c, "image", "old", 5).unwrap();
+        c.execute("UPDATE cleanups SET ts = ts - 10", []).unwrap();
+        add_cleanup(&c, "dev_cache", "new", 7).unwrap();
+        let v = cleanups(&c, 3600).unwrap();
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0]["label"], "new");
+        assert_eq!(v[1]["gain"], 5);
         drop(c);
         std::fs::remove_dir_all(dir).ok();
     }

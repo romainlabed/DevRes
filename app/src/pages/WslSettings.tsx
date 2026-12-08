@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { FileText, Power, Save } from "lucide-react";
+import { Ban, FileText, Gauge, Power, RotateCcw, Save, Settings2, Trash2, Wand2 } from "lucide-react";
 import { call } from "../api";
 import { useSnap } from "../App";
 import { useT } from "../i18n";
-import { BusyIcon, Card, Setting, Switch, useRunner } from "../ui";
+import { BusyIcon, Card, PillMenu, Setting, Switch, useRunner } from "../ui";
 
 type Cfg = { path: string; text: string; memory: string | null; swap: string | null; processors: string | null; autoMemoryReclaim: string | null; sparseVhd: string | null; vmIdleTimeout: string | null };
 // .wslconfig section of each key (https://learn.microsoft.com/windows/wsl/wsl-config)
@@ -18,15 +18,22 @@ const gbOf = (s: string | null) => {
   return u === "MB" ? n / 1024 : u === "TB" ? n * 1024 : n;
 };
 
-function Slider({ value, onChange, min, max, unit, def, t }: { value: number | null; onChange: (v: number | null) => void; min: number; max: number; unit: string; def: string; t: (k: string) => string }) {
+/** Slider with an "Auto" chip: auto = key left out of .wslconfig, WSL uses its default (shown ghosted). Dragging customizes. */
+function Slider({ value, onChange, min, max, unit, defVal, t }: { value: number | null; onChange: (v: number | null) => void; min: number; max: number; unit: string; defVal: number; t: (k: string) => string }) {
   const on = value != null;
+  const v = on ? value : Math.min(max, Math.max(min, defVal));
+  const p = max > min ? ((v - min) / (max - min)) * 100 : 0;
   return (
-    <div className="row" style={{ width: 360 }}>
-      <label className="row muted" style={{ gap: 6, fontSize: 12.5, whiteSpace: "nowrap" }}>
-        <input type="checkbox" checked={!on} onChange={(e) => onChange(e.target.checked ? null : Math.round((min + max) / 2))} />{t("Par défaut")}
-      </label>
-      <input type="range" min={min} max={max} value={value ?? min} disabled={!on} onChange={(e) => onChange(+e.target.value)} style={{ opacity: on ? 1 : 0.4 }} />
-      <b style={{ minWidth: 64, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{on ? `${value} ${unit}` : def}</b>
+    <div className={`wsl-slider ${on ? "" : "auto"}`}>
+      <button type="button" className="auto-chip" aria-pressed={!on} onClick={() => onChange(on ? null : v)}
+        title={on ? t("Revenir à la valeur par défaut de WSL") : t("Valeur par défaut de WSL : glissez pour la changer")}>
+        {on ? <RotateCcw size={12} /> : <Wand2 size={12} />}{t("Auto")}
+      </button>
+      <div className="range-wrap">
+        <input type="range" min={min} max={max} value={v} style={{ ["--p" as string]: `${p}%` }} onChange={(e) => onChange(+e.target.value)} aria-label={unit} />
+        <div className="range-ends"><span>{min}{unit && ` ${unit}`}</span><span>{max}{unit && ` ${unit}`}</span></div>
+      </div>
+      <div className="range-val"><b>{v}</b>{unit && <small>{unit}</small>}</div>
     </div>
   );
 }
@@ -87,17 +94,17 @@ export default function WslSettings() {
       {saved && <div className="note acc" style={{ marginBottom: 16 }}>{t("Les changements s'appliquent au prochain démarrage de WSL.")}</div>}
       <div className="grid g-2-1">
         <Card title={t("Limites de la VM WSL")}>
-          <Setting title={t("Mémoire max")} desc="memory"><Slider t={t} value={mem} onChange={setMem} min={1} max={totalGb} unit="Go" def={`${Math.floor(totalGb / 2)} Go`} /></Setting>
-          <Setting title={t("Swap")} desc="swap"><Slider t={t} value={swap} onChange={setSwap} min={0} max={32} unit="Go" def={`${Math.round(totalGb / 4)} Go`} /></Setting>
-          <Setting title={t("Processeurs")} desc="processors"><Slider t={t} value={cpu} onChange={setCpu} min={1} max={cores} unit="" def={`${cores}`} /></Setting>
-          <Setting title={t("Délai avant arrêt de la VM inactive")} desc="vmIdleTimeout"><Slider t={t} value={idle} onChange={setIdle} min={0} max={600} unit="s" def="60 s" /></Setting>
+          <Setting title={t("Mémoire max")} desc="memory"><Slider t={t} value={mem} onChange={setMem} min={1} max={totalGb} unit="Go" defVal={Math.floor(totalGb / 2)} /></Setting>
+          <Setting title={t("Swap")} desc="swap"><Slider t={t} value={swap} onChange={setSwap} min={0} max={32} unit="Go" defVal={Math.round(totalGb / 4)} /></Setting>
+          <Setting title={t("Processeurs")} desc="processors"><Slider t={t} value={cpu} onChange={setCpu} min={1} max={cores} unit="" defVal={cores} /></Setting>
+          <Setting title={t("Délai avant arrêt de la VM inactive")} desc="vmIdleTimeout"><Slider t={t} value={idle} onChange={setIdle} min={0} max={600} unit="s" defVal={60} /></Setting>
           <Setting title={t("Récupération auto de la mémoire")} desc="autoMemoryReclaim">
-            <select className="select" value={reclaim} onChange={(e) => setReclaim(e.target.value)}>
-              <option value="">{t("Par défaut")}</option>
-              <option value="gradual">{t("Progressive (gradual)")}</option>
-              <option value="dropCache">{t("Vider le cache (dropCache)")}</option>
-              <option value="disabled">{t("Désactivée (disabled)")}</option>
-            </select>
+            <PillMenu label="autoMemoryReclaim" value={reclaim} onChange={setReclaim} options={[
+              { value: "", icon: <Settings2 size={13} />, label: t("Par défaut"), hint: t("ce que WSL choisit") },
+              { value: "gradual", icon: <Gauge size={13} />, label: t("Progressive"), hint: t("rend la mémoire petit à petit (gradual)") },
+              { value: "dropCache", icon: <Trash2 size={13} />, label: t("Vider le cache"), hint: t("libère le cache dès que la VM se calme (dropCache)") },
+              { value: "disabled", icon: <Ban size={13} />, label: t("Désactivée"), hint: t("ne rend rien à Windows (disabled)") },
+            ]} />
           </Setting>
           <Setting title={t("Nouveaux disques en sparse")} desc={t("Le mode sparse ne s'applique qu'aux nouvelles distributions ; pour les existantes, utilisez la page Stockage.")}>
             <Switch checked={sparse} onChange={setSparse} label="sparseVhd" />

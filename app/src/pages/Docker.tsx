@@ -54,15 +54,15 @@ function EngineView({ e }: { e: Engine }) {
                 ))}
               </div>
             )}
-            <table className="table">
+            <div className="table-scroll"><table className="table">
               <thead><tr><th>{t("Nom")}</th><th>{t("Projet")}</th><th>{t("État")}</th><th className="num">{t("Mémoire réelle")}</th><th className="num">{t("Cache")}</th><th className="num">{t("Disque")}</th><th /></tr></thead>
               <tbody>
                 {cs.map((c) => {
                   const running = c.state === "running";
                   return (
                     <tr key={c.id}>
-                      <td><div className="name ellipsis" style={{ maxWidth: 300 }} title={c.name}>{c.name}</div><div className="muted mono ellipsis" style={{ maxWidth: 300 }}>{c.image}</div></td>
-                      <td className="muted"><div className="ellipsis" style={{ maxWidth: 170 }} title={c.project ?? ""}>{c.project ?? "—"}</div></td>
+                      <td className="grow"><div className="name ellipsis" title={c.name}>{c.name}</div><div className="muted mono ellipsis" title={c.image}>{c.image}</div></td>
+                      <td className="muted"><div className="ellipsis" style={{ maxWidth: 130 }} title={c.project ?? ""}>{c.project ?? "—"}</div></td>
                       <td><span className={`badge ${running ? "good run" : ""}`}>{c.status}</span></td>
                       <td className="num">{running ? <div className="cell-bar"><Meter thin total={maxMem} parts={[[c.anon, "m1"], [c.file, "m3"]]} />{bytes(c.anon)}</div> : "—"}</td>
                       <td className="num muted">{running ? bytes(c.file) : "—"}</td>
@@ -85,19 +85,19 @@ function EngineView({ e }: { e: Engine }) {
                   );
                 })}
               </tbody>
-            </table>
+            </table></div>
           </>
         )}
 
         {tab === "images" && (
-          <table className="table">
+          <div className="table-scroll"><table className="table">
             <thead><tr><th>{t("Image")}</th><th>{t("Utilisée par")}</th><th>{t("Créée")}</th><th className="num">{t("Taille")}</th><th /></tr></thead>
             <tbody>
               {[...(df?.images ?? [])].sort((a, b) => b.size - a.size).map((i) => {
                 const tag = i.tags?.[0] && i.tags[0] !== "<none>:<none>" ? i.tags[0] : i.id.slice(7, 19);
                 return (
                   <tr key={i.id}>
-                    <td className="name mono">{tag}</td>
+                    <td className="grow"><div className="name mono ellipsis" title={tag}>{tag}</div></td>
                     <td>{i.containers > 0 ? <span className="badge acc">{i.containers} {t("Conteneurs").toLowerCase()}</span> : <span className="badge warn">{t("Inutilisée")}</span>}</td>
                     <td className="muted">{ago(i.created)}</td>
                     <td className="num">{bytes(i.size)}</td>
@@ -106,16 +106,16 @@ function EngineView({ e }: { e: Engine }) {
                 );
               })}
             </tbody>
-          </table>
+          </table></div>
         )}
 
         {tab === "volumes" && (
-          <table className="table">
+          <div className="table-scroll"><table className="table">
             <thead><tr><th>{t("Nom")}</th><th>{t("Projet")}</th><th>{t("Utilisée par")}</th><th className="num">{t("Taille")}</th><th /></tr></thead>
             <tbody>
               {[...(df?.volumes ?? [])].sort((a, b) => b.size - a.size).map((v) => (
                 <tr key={v.name}>
-                  <td className="name mono ellipsis" style={{ maxWidth: 360 }}>{v.name}</td>
+                  <td className="grow"><div className="name mono ellipsis" title={v.name}>{v.name}</div></td>
                   <td className="muted">{v.project ?? "—"}</td>
                   <td>{v.refs > 0 ? <span className="badge acc">{v.refs} {t("Conteneurs").toLowerCase()}</span> : <span className="badge warn">{t("Inutilisée")}</span>}</td>
                   <td className="num">{bytes(Math.max(0, v.size))}</td>
@@ -123,7 +123,7 @@ function EngineView({ e }: { e: Engine }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         )}
 
         {tab === "build" && (

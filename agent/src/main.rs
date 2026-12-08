@@ -46,8 +46,9 @@ fn handle(req: &Value) -> Result<Value, String> {
         "snapshot" => Ok(snapshot()),
         "du" => {
             let path = s(req, "path")?;
-            let depth = req.get("depth").and_then(Value::as_u64).unwrap_or(3) as u32;
-            Ok(du_tree(Path::new(path), depth))
+            // keep what the file map can draw: 1/20000 of the used space by default
+            let min = req.get("min").and_then(Value::as_u64).unwrap_or_else(|| statvfs(path)["used"].as_u64().unwrap_or(0) / MAP_CELLS);
+            Ok(du_tree(Path::new(path), min))
         }
         "caches" => Ok(Value::Array(find_caches())),
         "clean" => clean(s(req, "path")?).map(|freed| json!({ "freed": freed })),
@@ -207,14 +208,20 @@ fn snapshot() -> Value {
 
 const SKIP: &[&str] = &["/proc", "/sys", "/dev", "/run", "/mnt", "/usr/lib/wsl", "/tmp/.X11-unix"];
 
-fn du_tree(root: &Path, depth: u32) -> Value {
+/// The file map shows about this many cells: anything smaller than total/MAP_CELLS is merged.
+const MAP_CELLS: u64 = 20_000;
+const MAX_KIDS: usize = 120;
+
+fn du_tree(root: &Path, min: u64) -> Value {
     let dev = fs::symlink_metadata(root).map(|m| m.dev()).unwrap_or(0);
-    du(root, dev, depth)
+    du(root, dev, min.max(1))
 }
 
-/// Returns {name, path, size, children?}. Same filesystem only, symlinks not followed.
-fn du(p: &Path, dev: u64, depth: u32) -> Value {
+/// Returns {name, path, size, dir, children?} at any depth; items under `min` bytes are merged into "…".
+/// Same filesystem only, symlinks not followed.
+fn du(p: &Path, dev: u64, min: u64) -> Value {
     let mut size = 0u64;
+    let mut rest = 0u64;
     let mut kids = Vec::new();
     if let Ok(rd) = fs::read_dir(p) {
         for e in rd.flatten() {
@@ -224,29 +231,27 @@ fn du(p: &Path, dev: u64, depth: u32) -> Value {
                 if md.dev() != dev || SKIP.iter().any(|s| path == Path::new(s)) {
                     continue;
                 }
-                let child = du(&path, dev, depth.saturating_sub(1));
-                size += child["size"].as_u64().unwrap_or(0);
-                if depth > 0 {
-                    kids.push(child);
-                }
+                let child = du(&path, dev, min);
+                let sz = child["size"].as_u64().unwrap_or(0);
+                size += sz;
+                if sz >= min { kids.push(child) } else { rest += sz }
             } else {
                 let sz = md.blocks() * 512;
                 size += sz;
-                if depth > 0 && sz > 0 {
-                    kids.push(json!({ "name": e.file_name().to_string_lossy(), "path": path, "size": sz }));
-                }
+                if sz >= min { kids.push(json!({ "name": e.file_name().to_string_lossy(), "path": path, "size": sz })) } else { rest += sz }
             }
         }
     }
-    // keep the tree small: biggest 40 children, rest merged
     kids.sort_by_key(|k| std::cmp::Reverse(k["size"].as_u64().unwrap_or(0)));
-    if kids.len() > 40 {
-        let rest: u64 = kids[40..].iter().map(|k| k["size"].as_u64().unwrap_or(0)).sum();
-        kids.truncate(40);
+    if kids.len() > MAX_KIDS {
+        rest += kids[MAX_KIDS..].iter().map(|k| k["size"].as_u64().unwrap_or(0)).sum::<u64>();
+        kids.truncate(MAX_KIDS);
+    }
+    if rest > 0 && !kids.is_empty() {
         kids.push(json!({ "name": "…", "path": Value::Null, "size": rest }));
     }
     let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "/".into());
-    let mut v = json!({ "name": name, "path": p, "size": size });
+    let mut v = json!({ "name": name, "path": p, "size": size, "dir": true });
     if !kids.is_empty() {
         v["children"] = Value::Array(kids);
     }
@@ -373,6 +378,15 @@ mod tests {
     fn clean_refuses_outside_home_and_non_caches() {
         assert!(clean("/etc").is_err());
         assert!(clean("relative/node_modules").is_err());
+        let root = std::env::temp_dir().join(format!("devres-du-{}", std::process::id()));
+        fs::create_dir_all(root.join("a/b/c/d/e")).unwrap();
+        fs::write(root.join("a/b/c/d/e/big.bin"), vec![1u8; 64 * 1024]).unwrap();
+        fs::write(root.join("tiny.txt"), b"x").unwrap();
+        let v = du_tree(&root, 16 * 1024);
+        fs::remove_dir_all(&root).unwrap();
+        // deep file kept at any depth, tiny file merged into "…"
+        assert_eq!(v["children"][0]["children"][0]["children"][0]["children"][0]["children"][0]["children"][0]["name"], "big.bin");
+        assert_eq!(v["children"].as_array().unwrap().last().unwrap()["name"], "…");
         assert!(clean("/home/x/../../etc").is_err());
         assert!(clean("/root").is_err());
         assert_eq!(cache_kind(Path::new("/home/u/.vscode-server/bin/x/node_modules")), None);

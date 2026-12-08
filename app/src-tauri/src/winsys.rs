@@ -94,29 +94,46 @@ pub fn memory(pdh: Option<&Pdh>) -> WinMem {
 }
 
 #[derive(Serialize, Clone)]
+pub struct WinProc {
+    pub pid: u32,
+    pub mem: u64,
+    /// % of the whole machine (all cores), measured since the previous refresh.
+    pub cpu: f32,
+    pub secs: u64,
+}
+
+#[derive(Serialize, Clone)]
 pub struct ProcGroup {
     pub name: String,
     pub count: u32,
     pub mem: u64,
+    pub cpu: f32,
+    pub procs: Vec<WinProc>,
 }
 
-/// Windows processes grouped by executable name, biggest first.
+/// Windows processes grouped by executable name, biggest first, each with its processes.
 pub fn process_groups(sys: &mut sysinfo::System) -> Vec<ProcGroup> {
     sys.refresh_processes_specifics(
         sysinfo::ProcessesToUpdate::All,
         true,
-        sysinfo::ProcessRefreshKind::nothing().with_memory(),
+        sysinfo::ProcessRefreshKind::nothing().with_memory().with_cpu(),
     );
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f32;
     let mut m: HashMap<String, ProcGroup> = HashMap::new();
-    for p in sys.processes().values() {
+    for (pid, p) in sys.processes() {
         let name = p.name().to_string_lossy().trim_end_matches(".exe").to_string();
-        let g = m.entry(name.to_lowercase()).or_insert(ProcGroup { name, count: 0, mem: 0 });
+        let cpu = p.cpu_usage() / cores;
+        let g = m.entry(name.to_lowercase()).or_insert(ProcGroup { name, count: 0, mem: 0, cpu: 0.0, procs: vec![] });
         g.count += 1;
         g.mem += p.memory();
+        g.cpu += cpu;
+        g.procs.push(WinProc { pid: pid.as_u32(), mem: p.memory(), cpu, secs: p.run_time() });
     }
     let mut v: Vec<ProcGroup> = m.into_values().filter(|g| g.mem > 0).collect();
+    for g in &mut v {
+        g.procs.sort_by_key(|p| std::cmp::Reverse(p.mem));
+    }
     v.sort_by_key(|g| std::cmp::Reverse(g.mem));
-    v.truncate(30);
     v
 }
 

@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { ArrowRight, Cpu, Eraser, HardDrive, MemoryStick, Sparkles, Zap } from "lucide-react";
+import { ArrowRight, Box, Cpu, Database, HardDrive, MemoryStick, Package, Sparkles, Trash2, Zap } from "lucide-react";
 import { bytes, call, Candidate, pct, Sample } from "../api";
 import { useNav, useSettings, useSnap } from "../App";
 import { useT } from "../i18n";
 import { BusyIcon, Card, ChartTip, Empty, Meter, Seg, Stat, useRunner } from "../ui";
 import { CandidateRow } from "./Candidates";
 
-const RANGES: Record<string, number> = { "1h": 3600, "24h": 86400, "7j": 7 * 86400, "30j": 30 * 86400 };
+export const RANGES: Record<string, number> = { "1h": 3600, "24h": 86400, "7j": 7 * 86400, "30j": 30 * 86400 };
 
 export function useCandidates() {
   const snap = useSnap();
@@ -19,12 +19,27 @@ export function useCandidates() {
   return { items, observed, reload };
 }
 
+/** Hero tile that drops the WSL page cache after a confirmation. */
+export function FreeRamTile({ onDone }: { onDone?: () => void }) {
+  const t = useT();
+  const vm = useSnap()?.wsl.vm;
+  const { run, busy } = useRunner();
+  const drop = () =>
+    run("drop", () => call("drop_caches", { level: 3 }), {
+      confirm: { title: t("Libérer la RAM ?"), body: t("Linux libère le cache disque de la VM. Rien n'est arrêté ; les prochains accès disque seront un peu plus lents le temps que le cache se reconstruise.") },
+      done: () => { onDone?.(); return t("RAM libérée"); },
+    });
+  return (
+    <Stat hero label={t("Libérer la RAM")} icon={<BusyIcon on={busy === "drop"} icon={<Sparkles size={15} />} />} value={vm?.cache}
+      hint={vm ? t("Cache WSL · cliquer pour le vider") : t("WSL arrêté")} onClick={drop} disabled={!vm || busy === "drop"} />
+  );
+}
+
 export default function Overview() {
   const t = useT();
   const snap = useSnap();
   const go = useNav();
   const { settings } = useSettings();
-  const { run, busy } = useRunner();
   const [range, setRange] = useState("24h");
   const [hist, setHist] = useState<Sample[]>([]);
   const { items, reload } = useCandidates();
@@ -39,7 +54,15 @@ export default function Overview() {
   const w = snap?.windows?.mem;
   const vm = snap?.wsl.vm;
   const diskGain = (items ?? []).filter((c) => c.resource === "disk").reduce((a, c) => a + c.gain, 0);
-  const reclaim = (vm?.cache ?? 0) + diskGain;
+  const vols = snap?.storage?.volumes ?? [];
+  const volTotal = vols.reduce((a, v) => a + v.total, 0);
+  const volFree = vols.reduce((a, v) => a + v.free, 0);
+  const vhdx = snap?.storage?.vhdx ?? [];
+  const dockerDisk = (snap?.docker?.engines ?? []).reduce((a, e) => {
+    const df = e.df;
+    if (!df) return a;
+    return a + df.layers_size + df.volumes.reduce((x, v) => x + v.size, 0) + df.build_cache.reduce((x, b) => x + b.size, 0) + df.containers.reduce((x, c) => x + (c.size_rw ?? 0), 0);
+  }, 0);
   const winApps = w ? Math.max(0, w.used - w.vmmem) : 0;
   const locale = settings.language === "fr" ? "fr-FR" : "en-US";
   const fmtTs = (ts: number) =>
@@ -53,26 +76,18 @@ export default function Overview() {
           <h1>{t("Vue d'ensemble")}</h1>
           <p>{w ? `${bytes(w.used)} ${t("utilisée sur")} ${bytes(w.total)}` : t("Collecte en cours…")}</p>
         </div>
-        <div className="actions">
-          <button className="btn" disabled={!vm || busy === "drop"} onClick={() =>
-            run("drop", () => call("drop_caches", { level: 3 }), {
-              confirm: { title: t("Vider le cache WSL ?"), body: t("Linux libère le cache disque de la VM. Rien n'est arrêté ; les prochains accès disque seront un peu plus lents le temps que le cache se reconstruise.") },
-              done: () => { reload(); return t("Cache vidé"); },
-            })}>
-            <BusyIcon on={busy === "drop"} icon={<Eraser size={15} />} />{t("Vider le cache")}
-          </button>
-        </div>
       </div>
 
+      <div className="section-title"><MemoryStick size={15} />{t("Mémoire")}</div>
       <div className="grid g4">
         <Stat label={t("RAM Windows")} icon={<MemoryStick size={15} />} value={w?.used} hint={w ? `${Math.round(pct(w.used, w.total))} % ${t("utilisée sur")} ${bytes(w.total)}` : "—"} />
         <Stat label={t("Programmes WSL")} icon={<Cpu size={15} />} value={vm?.real} hint={t("mémoire réellement utilisée")} />
-        <Stat label={t("Cache WSL")} icon={<Zap size={15} />} value={vm?.cache} hint={t("récupérable en un clic")} />
-        <Stat hero label={t("Récupérable maintenant")} icon={<Sparkles size={15} />} value={reclaim} hint={t("RAM + disque")} />
+        <Stat label={t("RAM libre")} icon={<Zap size={15} />} value={w?.available} hint={w ? `${Math.round(pct(w.available, w.total))} % ${t("de la RAM")}` : "—"} />
+        <FreeRamTile onDone={reload} />
       </div>
 
       <div className="grid g-2-1 mt">
-        <Card title={t("Historique de la mémoire")} right={<Seg value={range} onChange={setRange} options={Object.keys(RANGES).map((k) => [k, settings.language === "en" ? k.replace("j", "d") : k])} />}>
+        <Card title={t("Historique de la mémoire")} right={<div className="row" style={{ gap: 8 }}><Seg value={range} onChange={setRange} options={Object.keys(RANGES).map((k) => [k, settings.language === "en" ? k.replace("j", "d") : k])} /><button className="btn ghost sm" onClick={() => go("memory")}>{t("Détails")}<ArrowRight size={14} /></button></div>}>
           {chart.length < 2 ? (
             <Empty icon={<MemoryStick size={24} />} title={t("Pas encore d'historique")}>{t("Les mesures s'accumulent toutes les 30 s.")}</Empty>
           ) : (
@@ -99,7 +114,7 @@ export default function Overview() {
           )}
         </Card>
 
-        <Card title={t("Répartition de la RAM Windows")}>
+        <Card title={t("Répartition de la RAM Windows")} right={<button className="btn ghost sm" onClick={() => go("memory")}>{t("Détails")}<ArrowRight size={14} /></button>}>
           {w ? (
             <>
               <Meter total={w.total} parts={[[winApps, "m1"], [w.vmmem, "m2"]]} label={t("Répartition de la RAM Windows")} />
@@ -125,13 +140,25 @@ export default function Overview() {
         </Card>
       </div>
 
+      <div className="section-title"><HardDrive size={15} />{t("Stockage")}</div>
+      <div className="grid g4">
+        <Stat label={t("Disques Windows")} icon={<HardDrive size={15} />} value={vols.length ? volTotal - volFree : undefined}
+          hint={vols.length ? `${bytes(volFree)} ${t("libres sur")} ${bytes(volTotal)}` : "—"} />
+        <Stat label={t("Disques WSL (VHDX)")} icon={<Database size={15} />} value={vhdx.length ? vhdx.reduce((a, d) => a + d.allocated, 0) : undefined}
+          hint={vhdx.length ? `${vhdx.length} ${t("disque(s) virtuel(s)")}` : "—"} />
+        <Stat label={t("Docker")} icon={<Package size={15} />} value={snap?.docker?.engines.some((e) => e.df) ? dockerDisk : undefined}
+          hint={t("images, volumes et cache de build")} />
+        <Stat hero label={t("Récupérable sur disque")} icon={<Trash2 size={15} />} value={items ? diskGain : undefined}
+          hint={t("ouvrir le nettoyage")} onClick={() => go("candidates")} />
+      </div>
+
       <div className="grid g-2-1 mt">
-        <Card title={t("À couper en priorité")} icon={<HardDrive size={16} />} right={<button className="btn ghost sm" onClick={() => go("candidates")}>{t("Tout voir")}<ArrowRight size={14} /></button>}>
+        <Card title={t("À nettoyer en priorité")} icon={<HardDrive size={16} />} right={<button className="btn ghost sm" onClick={() => go("candidates")}>{t("Tout voir")}<ArrowRight size={14} /></button>}>
           {items && items.length === 0 && <Empty icon={<Sparkles size={24} />} title={t("Rien à signaler")}>{t("Aucun candidat pour l'instant.")}</Empty>}
           {!items && <div className="skeleton" style={{ height: 120 }} />}
           <div className="list">{(items ?? []).slice(0, 5).map((c) => <CandidateRow key={c.id} c={c} onDone={reload} />)}</div>
         </Card>
-        <Card title={t("Stockage")} icon={<HardDrive size={16} />} right={<button className="btn ghost sm" onClick={() => go("storage")}>{t("Tout voir")}<ArrowRight size={14} /></button>}>
+        <Card title={t("Volumes")} icon={<Box size={16} />} right={<button className="btn ghost sm" onClick={() => go("storage")}>{t("Tout voir")}<ArrowRight size={14} /></button>}>
           <div className="stack" style={{ gap: 14 }}>
             {(snap?.storage?.volumes ?? []).map((v) => {
               const used = v.total - v.free;
