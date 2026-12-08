@@ -1,0 +1,146 @@
+//! SQLite history: memory samples, per-entity activity (for "idle since N days"), cached scans.
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use std::path::Path;
+
+pub fn open(dir: &Path) -> rusqlite::Result<Connection> {
+    std::fs::create_dir_all(dir).ok();
+    let c = Connection::open(dir.join("devres.db"))?;
+    c.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         CREATE TABLE IF NOT EXISTS samples(
+            ts INTEGER NOT NULL, win_used INTEGER, win_total INTEGER, standby INTEGER, compressed INTEGER,
+            wsl_real INTEGER, wsl_cache INTEGER, docker_mem INTEGER);
+         CREATE INDEX IF NOT EXISTS samples_ts ON samples(ts);
+         CREATE TABLE IF NOT EXISTS activity(
+            kind TEXT NOT NULL, key TEXT NOT NULL, label TEXT, first_seen INTEGER, last_seen INTEGER,
+            last_active INTEGER, counter REAL, PRIMARY KEY(kind, key));
+         CREATE TABLE IF NOT EXISTS scans(target TEXT PRIMARY KEY, ts INTEGER, data TEXT);",
+    )?;
+    Ok(c)
+}
+
+pub fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
+}
+
+pub struct Sample {
+    pub win_used: u64,
+    pub win_total: u64,
+    pub standby: u64,
+    pub compressed: u64,
+    pub wsl_real: u64,
+    pub wsl_cache: u64,
+    pub docker_mem: u64,
+}
+
+pub fn add_sample(c: &Connection, s: &Sample) -> rusqlite::Result<()> {
+    c.execute(
+        "INSERT INTO samples VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![now(), s.win_used as i64, s.win_total as i64, s.standby as i64, s.compressed as i64, s.wsl_real as i64, s.wsl_cache as i64, s.docker_mem as i64],
+    )?;
+    Ok(())
+}
+
+/// Averaged samples over the last `secs`, at most ~300 points.
+pub fn samples(c: &Connection, secs: i64) -> rusqlite::Result<Vec<Value>> {
+    let from = now() - secs;
+    let bucket = (secs / 300).max(1);
+    let mut st = c.prepare(
+        "SELECT (ts/?2)*?2 b, AVG(win_used), AVG(win_total), AVG(standby), AVG(compressed), AVG(wsl_real), AVG(wsl_cache), AVG(docker_mem)
+         FROM samples WHERE ts >= ?1 GROUP BY b ORDER BY b",
+    )?;
+    let rows = st.query_map(params![from, bucket], |r| {
+        Ok(json!({
+            "ts": r.get::<_, i64>(0)?, "win_used": r.get::<_, f64>(1)?, "win_total": r.get::<_, f64>(2)?,
+            "standby": r.get::<_, f64>(3)?, "compressed": r.get::<_, f64>(4)?,
+            "wsl_real": r.get::<_, f64>(5)?, "wsl_cache": r.get::<_, f64>(6)?, "docker_mem": r.get::<_, f64>(7)?,
+        }))
+    })?;
+    rows.collect()
+}
+
+/// Records that an entity exists. `counter` is a monotonically growing usage counter
+/// (CPU time); when it grows by more than `threshold` the entity counts as active now.
+/// `active` forces activity (e.g. a container that was just started).
+pub fn touch(c: &Connection, kind: &str, key: &str, label: &str, counter: f64, threshold: f64, active: bool) -> rusqlite::Result<()> {
+    let t = now();
+    let prev: Option<f64> = c
+        .query_row("SELECT counter FROM activity WHERE kind=?1 AND key=?2", params![kind, key], |r| r.get(0))
+        .optional()?;
+    match prev {
+        None => {
+            c.execute(
+                "INSERT INTO activity VALUES(?1,?2,?3,?4,?4,?4,?5)",
+                params![kind, key, label, t, counter],
+            )?;
+        }
+        Some(p) => {
+            // counter went down = process restarted: count as activity
+            let is_active = active || counter > p + threshold || counter < p;
+            c.execute(
+                "UPDATE activity SET label=?3, last_seen=?4, counter=?5, last_active=CASE WHEN ?6 THEN ?4 ELSE last_active END WHERE kind=?1 AND key=?2",
+                params![kind, key, label, t, counter, is_active],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Seconds since last activity (None if never seen).
+pub fn idle_secs(c: &Connection, kind: &str, key: &str) -> Option<i64> {
+    c.query_row("SELECT last_active FROM activity WHERE kind=?1 AND key=?2", params![kind, key], |r| r.get::<_, i64>(0))
+        .optional()
+        .ok()
+        .flatten()
+        .map(|t| now() - t)
+}
+
+/// How long we have been observing (to tell "idle 3 days" from "we started 1 hour ago").
+pub fn observed_secs(c: &Connection) -> i64 {
+    c.query_row("SELECT MIN(ts) FROM samples", [], |r| r.get::<_, Option<i64>>(0)).ok().flatten().map(|t| now() - t).unwrap_or(0)
+}
+
+pub fn save_scan(c: &Connection, target: &str, data: &Value) -> rusqlite::Result<()> {
+    c.execute("INSERT OR REPLACE INTO scans VALUES(?1,?2,?3)", params![target, now(), data.to_string()])?;
+    Ok(())
+}
+
+pub fn get_scan(c: &Connection, target: &str) -> Option<(i64, Value)> {
+    c.query_row("SELECT ts, data FROM scans WHERE target=?1", params![target], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+        .optional()
+        .ok()
+        .flatten()
+        .and_then(|(ts, d)| serde_json::from_str(&d).ok().map(|v| (ts, v)))
+}
+
+pub fn scans_ts(c: &Connection) -> Vec<(String, i64)> {
+    let Ok(mut st) = c.prepare("SELECT target, ts FROM scans") else { return vec![] };
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map(|r| r.flatten().collect()).unwrap_or_default()
+}
+
+pub fn prune(c: &Connection, retention_days: u32) -> rusqlite::Result<()> {
+    let cutoff = now() - retention_days as i64 * 86400;
+    c.execute("DELETE FROM samples WHERE ts < ?1", params![cutoff])?;
+    c.execute("DELETE FROM activity WHERE last_seen < ?1", params![cutoff])?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn activity_tracks_counter_growth() {
+        let dir = std::env::temp_dir().join(format!("devres-db-{}", std::process::id()));
+        let c = open(&dir).unwrap();
+        touch(&c, "svc", "a", "a", 10.0, 1.0, false).unwrap();
+        c.execute("UPDATE activity SET last_active = last_active - 1000", []).unwrap();
+        touch(&c, "svc", "a", "a", 10.5, 1.0, false).unwrap();
+        assert!(idle_secs(&c, "svc", "a").unwrap() >= 1000);
+        touch(&c, "svc", "a", "a", 20.0, 1.0, false).unwrap();
+        assert!(idle_secs(&c, "svc", "a").unwrap() < 5);
+        drop(c);
+        std::fs::remove_dir_all(dir).ok();
+    }
+}

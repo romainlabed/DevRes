@@ -1,0 +1,113 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct Modules {
+    pub ram_windows: bool,
+    pub ram_wsl: bool,
+    pub docker: bool,
+    pub storage: bool,
+}
+impl Default for Modules {
+    fn default() -> Self {
+        Self { ram_windows: true, ram_wsl: true, docker: true, storage: true }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct Alerts {
+    pub enabled: bool,
+    pub wsl_total_gb: f64,
+    pub wsl_cache_gb: f64,
+    pub disk_free_pct: f64,
+    pub vhdx_bloat_gb: f64,
+}
+impl Default for Alerts {
+    fn default() -> Self {
+        Self { enabled: true, wsl_total_gb: 10.0, wsl_cache_gb: 8.0, disk_free_pct: 15.0, vhdx_bloat_gb: 20.0 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct Ai {
+    /// claude | openai | ollama
+    pub provider: String,
+    /// empty = provider default
+    pub model: String,
+    pub ollama_url: String,
+    /// strict = only names and aggregated numbers; args = masked command lines too
+    pub masking: String,
+}
+impl Default for Ai {
+    fn default() -> Self {
+        Self { provider: "claude".into(), model: String::new(), ollama_url: "http://localhost:11434".into(), masking: "strict".into() }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct Settings {
+    pub language: String,
+    /// system | light | dark
+    pub theme: String,
+    /// keep collecting when the window is closed (tray)
+    pub background: bool,
+    pub autostart: bool,
+    pub start_minimized: bool,
+    pub interval_fg_ms: u64,
+    pub interval_bg_ms: u64,
+    pub modules: Modules,
+    /// volume mount point ("C:\\") or "wsl:<distro>" -> off | free | scheduled | manual
+    pub scan_modes: HashMap<String, String>,
+    pub scan_every_hours: u64,
+    pub exclusions: Vec<String>,
+    pub alerts: Alerts,
+    pub retention_days: u32,
+    pub ai: Ai,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            language: "fr".into(),
+            theme: "system".into(),
+            background: true,
+            autostart: true,
+            start_minimized: false,
+            interval_fg_ms: 2000,
+            interval_bg_ms: 30000,
+            modules: Modules::default(),
+            scan_modes: HashMap::new(),
+            scan_every_hours: 24,
+            exclusions: vec!["C:\\Windows\\WinSxS".into(), "C:\\$Recycle.Bin".into()],
+            alerts: Alerts::default(),
+            retention_days: 90,
+            ai: Ai::default(),
+        }
+    }
+}
+
+impl Settings {
+    pub fn scan_mode(&self, target: &str) -> &str {
+        self.scan_modes.get(target).map(String::as_str).unwrap_or("manual")
+    }
+}
+
+pub fn path(dir: &Path) -> PathBuf {
+    dir.join("settings.json")
+}
+
+pub fn load(dir: &Path) -> Settings {
+    std::fs::read_to_string(path(dir)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+pub fn save(dir: &Path, s: &Settings) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let tmp = dir.join("settings.json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(s).unwrap()).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path(dir)).map_err(|e| e.to_string())
+}

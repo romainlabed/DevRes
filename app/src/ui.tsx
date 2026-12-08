@@ -1,0 +1,241 @@
+import { createContext, ReactNode, useCallback, useContext, useState } from "react";
+import { AlertTriangle, CheckCircle2, ChevronRight, Loader2, XCircle } from "lucide-react";
+import { ResponsiveContainer, Treemap as RTreemap } from "recharts";
+import { bytes, bytesParts, TreeNode } from "./api";
+import { useT } from "./i18n";
+
+export function Card({ title, sub, icon, right, children, flush, className = "" }: {
+  title?: ReactNode; sub?: ReactNode; icon?: ReactNode; right?: ReactNode; children?: ReactNode; flush?: boolean; className?: string;
+}) {
+  return (
+    <section className={`card ${flush ? "flush" : ""} ${className}`}>
+      {(title || right) && (
+        <div className="card-head">
+          {icon && <div className="icon-chip">{icon}</div>}
+          <div>
+            {title && <h2>{title}</h2>}
+            {sub && <div className="sub">{sub}</div>}
+          </div>
+          {right && <div className="right">{right}</div>}
+        </div>
+      )}
+      {children}
+    </section>
+  );
+}
+
+export function Stat({ label, value, hint, icon, hero }: { label: ReactNode; value: number | null | undefined; hint?: ReactNode; icon?: ReactNode; hero?: boolean }) {
+  const [v, u] = bytesParts(value);
+  return (
+    <div className={`card stat ${hero ? "hero" : ""}`}>
+      <div className="label">{icon}{label}</div>
+      <div className="value">{v}<small>{u}</small></div>
+      {hint && <div className="hint">{hint}</div>}
+    </div>
+  );
+}
+
+/** Segmented bar: segments are [value, className]; total is the full width. */
+export function Meter({ parts, total, thin, label }: { parts: [number, string][]; total: number; thin?: boolean; label?: string }) {
+  return (
+    <div className={`meter ${thin ? "thin" : ""}`} role="img" aria-label={label}>
+      {parts.map(([v, c], i) => (
+        <div key={i} className={c} style={{ width: `${total > 0 ? Math.max(0, (v / total) * 100) : 0}%` }} />
+      ))}
+    </div>
+  );
+}
+
+export function Switch({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label?: string }) {
+  return (
+    <label className="switch" aria-label={label}>
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <span />
+    </label>
+  );
+}
+
+export function Seg<T extends string>({ value, options, onChange }: { value: T; options: [T, ReactNode][]; onChange: (v: T) => void }) {
+  return (
+    <div className="seg" role="radiogroup">
+      {options.map(([v, l]) => (
+        <button key={v} role="radio" aria-checked={v === value} className={v === value ? "on" : ""} onClick={() => onChange(v)}>{l}</button>
+      ))}
+    </div>
+  );
+}
+
+export function Empty({ icon, title, children }: { icon: ReactNode; title: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="empty">
+      <div className="big">{icon}</div>
+      <b>{title}</b>
+      {children}
+    </div>
+  );
+}
+
+export function Setting({ title, desc, children }: { title: ReactNode; desc?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="setting">
+      <div className="txt"><b>{title}</b>{desc && <small>{desc}</small>}</div>
+      {children}
+    </div>
+  );
+}
+
+// ---------- confirm + toasts + action runner ----------
+
+type ConfirmOpts = { title: string; body?: ReactNode; steps?: ReactNode[]; danger?: boolean; confirm?: string };
+type Toast = { id: number; ok: boolean; text: string };
+type Ctx = { confirm: (o: ConfirmOpts) => Promise<boolean>; toast: (ok: boolean, text: string) => void };
+const UiCtx = createContext<Ctx>(null!);
+
+export function UiProvider({ children }: { children: ReactNode }) {
+  const t = useT();
+  const [dlg, setDlg] = useState<(ConfirmOpts & { resolve: (v: boolean) => void }) | null>(null);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const confirm = useCallback((o: ConfirmOpts) => new Promise<boolean>((resolve) => setDlg({ ...o, resolve })), []);
+  const toast = useCallback((ok: boolean, text: string) => {
+    const id = Date.now() + Math.random();
+    setToasts((ts) => [...ts, { id, ok, text }]);
+    setTimeout(() => setToasts((ts) => ts.filter((x) => x.id !== id)), ok ? 3500 : 8000);
+  }, []);
+  const close = (v: boolean) => { dlg?.resolve(v); setDlg(null); };
+  return (
+    <UiCtx.Provider value={{ confirm, toast }}>
+      {children}
+      {dlg && (
+        <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && close(false)} onKeyDown={(e) => e.key === "Escape" && close(false)}>
+          <div className="modal" role="dialog" aria-modal="true">
+            <h3>{dlg.danger && <AlertTriangle size={20} color="var(--bad)" />}{dlg.title}</h3>
+            {dlg.body && <p>{dlg.body}</p>}
+            {dlg.steps && dlg.steps.length > 0 && <ul>{dlg.steps.map((s, i) => <li key={i}>{s}</li>)}</ul>}
+            <div className="foot">
+              <button className="btn ghost" onClick={() => close(false)}>{t("Annuler")}</button>
+              <button autoFocus className={`btn ${dlg.danger ? "danger solid" : "primary"}`} onClick={() => close(true)}>{dlg.confirm ?? t("Confirmer")}</button>
+            </div>
+          </div>
+        </div>
+      )}
+      <div className="toasts" aria-live="polite">
+        {toasts.map((x) => (
+          <div key={x.id} className={`toast ${x.ok ? "" : "err"}`}>
+            <span className="ti">{x.ok ? <CheckCircle2 size={18} /> : <XCircle size={18} />}</span>
+            <span style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{x.text}</span>
+          </div>
+        ))}
+      </div>
+    </UiCtx.Provider>
+  );
+}
+
+export const useUi = () => useContext(UiCtx);
+
+/** Confirm (optional) → run → toast. Returns [run, busyKey]. */
+export function useRunner() {
+  const { confirm, toast } = useUi();
+  const t = useT();
+  const [busy, setBusy] = useState<string | null>(null);
+  const run = useCallback(
+    async <T,>(key: string, fn: () => Promise<T>, opts?: { confirm?: ConfirmOpts; done?: (r: T) => string | void }) => {
+      if (opts?.confirm && !(await confirm(opts.confirm))) return undefined;
+      setBusy(key);
+      try {
+        const r = await fn();
+        const msg = opts?.done?.(r);
+        toast(true, msg || t("Fait"));
+        return r;
+      } catch (e) {
+        toast(false, `${t("Erreur")} : ${String(e)}`);
+        return undefined;
+      } finally {
+        setBusy(null);
+      }
+    },
+    [confirm, toast, t],
+  );
+  return { run, busy };
+}
+
+export function BusyIcon({ on, icon }: { on: boolean; icon: ReactNode }) {
+  return on ? <Loader2 size={15} className="spin" /> : <>{icon}</>;
+}
+
+// ---------- treemap with drill-down ----------
+
+// one hue: area already encodes size; cycling hues would imply categories
+
+function Cell(props: any) {
+  const { x, y, width, height, name, size, depth, index, onPick, root } = props;
+  if (depth !== 1 || width < 2 || height < 2) return null;
+  const fill = "var(--s1)";
+  const showLabel = width > 70 && height > 34;
+  return (
+    <g className="tm-cell" onClick={() => onPick(index)}>
+      <rect x={x + 1} y={y + 1} width={Math.max(0, width - 2)} height={Math.max(0, height - 2)} rx={6} fill={fill} />
+      {showLabel && (
+        <>
+          <text x={x + 10} y={y + 20} fill="#fff" fontSize={12.5} fontWeight={600} style={{ pointerEvents: "none" }}>
+            {String(name).length > width / 8 ? String(name).slice(0, Math.max(3, Math.floor(width / 8) - 1)) + "…" : name}
+          </text>
+          <text x={x + 10} y={y + 36} fill="rgba(255,255,255,.85)" fontSize={11.5} style={{ pointerEvents: "none" }}>
+            {bytes(size)}{root?.size ? ` · ${Math.round((size / root.size) * 100)} %` : ""}
+          </text>
+        </>
+      )}
+      <title>{`${name} — ${bytes(size)}`}</title>
+    </g>
+  );
+}
+
+export function TreemapView({ root, onLeaf, height = 380 }: { root: TreeNode; onLeaf?: (n: TreeNode) => void; height?: number }) {
+  const t = useT();
+  const [trail, setTrail] = useState<TreeNode[]>([root]);
+  const cur = trail[trail.length - 1] ?? root;
+  if (trail[0] !== root) setTrail([root]);
+  const data = (cur.children ?? []).filter((c) => c.size > 0).map((c) => ({ ...c, children: undefined, node: c }));
+  const pick = (i: number) => {
+    const n: TreeNode | undefined = data[i]?.node;
+    if (n?.children?.length) setTrail([...trail, n]);
+    else if (n) onLeaf?.(n);
+  };
+  return (
+    <div>
+      <div className="crumbs">
+        {trail.map((n, i) => (
+          <span key={i} className="row" style={{ gap: 4 }}>
+            {i > 0 && <ChevronRight size={13} />}
+            {i < trail.length - 1 ? <button onClick={() => setTrail(trail.slice(0, i + 1))}>{n.name}</button> : <b>{n.name}</b>}
+          </span>
+        ))}
+        <span className="muted" style={{ marginLeft: "auto" }}>{bytes(cur.size)}</span>
+      </div>
+      {data.length === 0 ? (
+        <div className="empty">{t("Rien dans cette catégorie.")}</div>
+      ) : (
+        <div style={{ height }}>
+          <ResponsiveContainer>
+            <RTreemap data={data} dataKey="size" isAnimationActive={false} content={<Cell onPick={pick} root={cur} />} />
+          </ResponsiveContainer>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ChartTip({ active, payload, label, fmt }: any) {
+  if (!active || !payload?.length) return null;
+  return (
+    <div className="tip">
+      <div className="t">{fmt ? fmt(label) : label}</div>
+      {[...payload].reverse().map((p: any) => (
+        <div className="r" key={p.dataKey}>
+          <span className="sw" style={{ background: p.color }} />
+          {p.name}
+          <b>{bytes(p.value)}</b>
+        </div>
+      ))}
+    </div>
+  );
+}

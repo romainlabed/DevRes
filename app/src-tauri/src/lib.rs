@@ -1,0 +1,140 @@
+pub mod agent;
+pub mod ai;
+pub mod candidates;
+pub mod collector;
+pub mod commands;
+pub mod docker;
+pub mod elevated;
+pub mod history;
+pub mod scan;
+pub mod settings;
+pub mod util;
+pub mod winsys;
+pub mod wsl;
+
+use collector::State;
+use std::sync::atomic::Ordering;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
+
+/// The window (and its WebView, ~250 MB) only exists while it is open: closing it to the tray
+/// destroys it and leaves the ~15 MB backend collecting. Showing it builds it again.
+fn show(app: &AppHandle) {
+    let w = match app.get_webview_window("main") {
+        Some(w) => Some(w),
+        None => app.config().app.windows.first().and_then(|c| tauri::WebviewWindowBuilder::from_config(app, c).ok()?.build().ok()),
+    };
+    if let Some(w) = w {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+    let st = app.state::<State>();
+    st.visible.store(true, Ordering::Relaxed);
+    st.wake();
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show(app)))
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--minimized"])))
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(|app| {
+            // DEVRES_DATA_DIR: isolated data (tests, screenshots) without touching the real profile
+            let dir = match std::env::var_os("DEVRES_DATA_DIR") {
+                Some(d) => std::path::PathBuf::from(d),
+                None => app.path().app_data_dir()?,
+            };
+            let first_run = !settings::path(&dir).exists();
+            let st = State::new(dir);
+            let s = st.settings.read().unwrap().clone();
+            app.manage(st);
+
+            if first_run && s.autostart {
+                use tauri_plugin_autostart::ManagerExt;
+                let _ = app.autolaunch().enable();
+            }
+
+            let open = MenuItem::with_id(app, "open", "Ouvrir DevRes", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quitter", true, None::<&str>)?;
+            TrayIconBuilder::with_id("main")
+                .icon(app.default_window_icon().unwrap().clone())
+                .tooltip("DevRes")
+                .menu(&Menu::with_items(app, &[&open, &quit])?)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, e| match e.id.as_ref() {
+                    "open" => show(app),
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, e| {
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                        show(tray.app_handle());
+                    }
+                })
+                .build(app)?;
+
+            let minimized = std::env::args().any(|a| a == "--minimized") || s.start_minimized;
+            if minimized {
+                app.state::<State>().visible.store(false, Ordering::Relaxed);
+            } else {
+                show(app.handle());
+            }
+            collector::run(app.handle().clone());
+            Ok(())
+        })
+        .on_window_event(|w, e| {
+            if let WindowEvent::CloseRequested { .. } = e {
+                let app = w.app_handle();
+                let st = app.state::<State>();
+                if st.settings.read().unwrap().background {
+                    st.visible.store(false, Ordering::Relaxed); // the window is destroyed, the app keeps running
+                } else {
+                    app.exit(0);
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_snapshot,
+            commands::set_visible,
+            commands::get_settings,
+            commands::save_settings,
+            commands::history,
+            commands::get_candidates,
+            commands::drop_caches,
+            commands::distro_terminate,
+            commands::wsl_shutdown,
+            commands::wslconfig_get,
+            commands::wslconfig_set,
+            commands::set_sparse,
+            commands::fstrim,
+            commands::compact_vhdx,
+            commands::systemctl,
+            commands::kill_process,
+            commands::clean_path,
+            commands::docker_action,
+            commands::docker_refresh_df,
+            commands::trash_path,
+            commands::open_path,
+            commands::scan,
+            commands::scanning,
+            commands::get_scan,
+            commands::ai_has_key,
+            commands::ai_set_key,
+            commands::ai_preview,
+            commands::ai_analyze,
+            commands::app_version,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building DevRes")
+        .run(|app, e| {
+            // closing the last window must not quit when collecting in the background
+            if let RunEvent::ExitRequested { api, code: None, .. } = e {
+                if app.state::<State>().settings.read().unwrap().background {
+                    api.prevent_exit();
+                }
+            }
+        });
+}
