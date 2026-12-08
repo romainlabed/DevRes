@@ -1,10 +1,14 @@
 # DevRes
 
+<p align="center">
+  <img src="docs/media/tour.webp" alt="Visite de DevRes : vue d'ensemble, mémoire, Docker, carte des fichiers, nettoyage et réglages WSL" width="100%">
+</p>
+
 Tableau de bord RAM et stockage pour Windows, WSL et Docker. Il montre ce qui consomme vraiment (les programmes, comparés au cache disque récupérable), ce qui dort depuis des jours, et permet de récupérer la place avec des actions **toujours confirmées**.
 
-- **Mémoire** : RAM Windows (utilisée, en attente, compressée, `vmmemWSL`), VM WSL (programmes contre cache), processus regroupés par famille, services systemd, conteneurs Docker (mémoire réelle contre cache).
-- **Stockage** : tous les volumes, disques virtuels WSL (place sur Windows contre place utilisée dedans), images, volumes et cache de build Docker, caches de dev (`node_modules`, `target/`, `.venv`, `~/.cache`…), explorateur en treemap.
-- **Candidats** : une seule liste RAM + disque, triée par gain, avec l'ancienneté ou l'inactivité.
+- **Mémoire** : RAM Windows (utilisée, en attente, compressée, `vmmemWSL`), VM WSL (programmes contre cache), services systemd, conteneurs Docker (mémoire réelle contre cache), et tous les processus Windows regroupés par application, avec recherche, tri RAM/CPU et détail par PID.
+- **Stockage** : tous les volumes (un clic lance l'analyse), disques virtuels WSL (place sur Windows contre place utilisée dedans), images, volumes et cache de build Docker, caches de dev (`node_modules`, `target/`, `.venv`, `~/.cache`…), et une carte des fichiers façon WinDirStat : couleurs par dossier, zoom, masquage d'un élément au clic droit.
+- **Nettoyage** : ce qui prend de la place sans servir, classé par niveau de risque (sans risque, à vérifier, avancé), avec sélection multiple, une explication par ligne, « ne plus proposer » et l'historique des gains.
 - **Actions** :
   - vider le cache WSL ;
   - régler `.wslconfig` (avec sauvegarde ; les autres clés sont conservées) ;
@@ -37,7 +41,8 @@ app/            Tauri 2 : React/TS (src/) + Rust (src-tauri/)
 agent/          devres-agent : binaire Linux statique (musl), compilé depuis Windows avec rust-lld,
                 embarqué dans l'app, copié dans chaque distro (/tmp/.devres-agent-*) et lancé en root
 scripts/        build.ps1 (installeurs signés), release.ps1 (release GitHub + latest.json),
-                dev-shots.ps1 / shots.mjs (captures de chaque page en clair/sombre)
+                dev-shots.ps1 / shots.mjs (captures de chaque page en clair/sombre),
+                demo/ (enregistrement de l'animation du README)
 packaging/      modèle du manifeste winget (rempli par release.ps1)
 docs/PLAN.md    plan validé
 ```
