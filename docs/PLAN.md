@@ -49,7 +49,16 @@ Tableau de bord RAM + stockage pour Windows, WSL et Docker. Open source, distrib
 
 ## Écrans
 
-Vue d'ensemble · RAM/WSL · Docker · Stockage · Candidats · Réglages WSL · Paramètres. L'assistant IA est un panneau latéral ouvert par un bouton flottant (bas droite), présent sur toutes les pages.
+Vue d'ensemble · RAM/WSL · Docker · Stockage · Programmes · Candidats · Réglages WSL · Paramètres. L'assistant IA est un panneau latéral ouvert par un bouton flottant (bas droite), présent sur toutes les pages.
+
+## Programmes installés (`programs.rs`)
+
+- Sources : clés `Uninstall` du registre (HKLM 64/32 bits, HKCU) et paquets du Store (`PackageManager`).
+- Taille : `EstimatedSize`, puis taille réelle du dossier mesurée en arrière-plan à la première visite (enregistrée au fur et à mesure).
+- Dernière utilisation : exécutables vus par DevRes (table `exe_seen`, gardée 400 jours), UserAssist (menu Démarrer, Explorateur), Prefetch en option (lu avec UAC).
+- Dépendances : `*.runtimeconfig.json` contre les runtimes .NET installés (même majeure, mineure ≥), dépendances des paquets Store, `ParentKeyName`, runtimes partagés connus, liens WSL/Docker/Rust MSVC.
+- Niveaux : critique (bloqué sauf réglage), risqué (case « j'ai lu les avertissements »), attention. Vérifiés à nouveau côté Rust avant de désinstaller.
+- Désinstallation : désinstalleur de l'éditeur (interactif par défaut, UAC si machine), `msiexec /x`, `RemovePackageAsync` pour le Store ; vérification que l'entrée a disparu, gain mesuré, restes proposés à la Corbeille. Jamais depuis l'IA ni le MCP.
 
 ## Paramètres
 

@@ -8,6 +8,7 @@ Tableau de bord RAM et stockage pour Windows, WSL et Docker. Il montre ce qui co
 
 - **Mémoire** : RAM Windows (utilisée, en attente, compressée, `vmmemWSL`), VM WSL (programmes contre cache), services systemd, conteneurs Docker (mémoire réelle contre cache), et tous les processus Windows regroupés par application, avec recherche, tri RAM/CPU et détail par PID.
 - **Stockage** : tous les volumes (un clic lance l'analyse), disques virtuels WSL (place sur Windows contre place utilisée dedans), images, volumes et cache de build Docker, caches de dev (`node_modules`, `target/`, `.venv`, `~/.cache`…), et une carte des fichiers façon WinDirStat : couleurs par dossier, zoom, masquage d'un élément au clic droit.
+- **Programmes** : tout ce qui est installé (registre et Microsoft Store) avec la taille réelle, la date d'installation et la dernière utilisation (vue par DevRes, menu Démarrer, Prefetch en option). DevRes indique ce qui dépend de quoi (runtimes .NET, frameworks du Store, WSL, Docker, toolchain Rust) et met des avertissements avant chaque désinstallation, unitaire ou groupée (point de restauration, restes à la Corbeille). Les composants critiques sont bloqués par défaut. Toolchains en plusieurs versions (JDK, SDK .NET, Python, Node.js, Unity, SDK Android) et mises à jour winget.
 - **Nettoyage** : ce qui prend de la place sans servir, classé par niveau de risque (sans risque, à vérifier, avancé), avec sélection multiple, une explication par ligne, « ne plus proposer » et l'historique des gains.
 - **Actions** :
   - vider le cache WSL ;
