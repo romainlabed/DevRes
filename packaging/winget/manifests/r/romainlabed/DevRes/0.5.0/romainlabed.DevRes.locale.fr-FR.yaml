@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
+PackageIdentifier: romainlabed.DevRes
+PackageVersion: 0.5.0
+PackageLocale: fr-FR
+Publisher: romainlabed
+PackageName: DevRes
+License: MIT
+ShortDescription: Tableau de bord RAM et stockage pour Windows, WSL et Docker.
+Description: Voir ce qui consomme vraiment la RAM et le disque (programmes contre cache, disques virtuels WSL gonflés, images Docker inutilisées, caches de dev) et récupérer la place avec des actions toujours confirmées.
+PackageUrl: https://github.com/romainlabed/DevRes
+Tags:
+  - wsl
+  - docker
+  - memory
+  - disk
+  - ram
+ManifestType: defaultLocale
+ManifestVersion: 1.9.0
