@@ -100,7 +100,29 @@ pub fn payload(st: &State, cfg: &Ai) -> Value {
         "distros": distros,
         "containers": containers,
         "volumes": snap["storage"]["volumes"].as_array().into_iter().flatten().map(|v| json!({ "mount": v["mount"], "total_gb": gb(&v["total"]), "free_gb": gb(&v["free"]) })).collect::<Vec<_>>(),
+        "installed_programs": programs_for_ai(st),
         "virtual_disks": snap["storage"]["vhdx"].as_array().into_iter().flatten().map(|v| json!({ "owner": v["owner"], "on_windows_gb": gb(&v["allocated"]), "used_inside_gb": gb(&v["used"]), "sparse": v["sparse"] })).collect::<Vec<_>>(),
+    })
+}
+
+/// Biggest installed programs with their age and last use, only when the user allowed it (Settings › Programs).
+fn programs_for_ai(st: &State) -> Value {
+    let s = st.settings.read().unwrap().clone();
+    if !s.modules.programs || !s.programs.ai {
+        return Value::Null;
+    }
+    let now = crate::history::now();
+    let list = crate::programs::cached(st);
+    let mut items: Vec<&Value> = list["items"].as_array().into_iter().flatten().filter(|p| p["hidden"] != true).collect();
+    items.sort_by_key(|p| std::cmp::Reverse(p["size"].as_u64().unwrap_or(0)));
+    let days = |v: &Value| v.as_i64().map(|t| (now - t) / 86400);
+    json!({
+        "note": "uninstalling is only possible by the user from the DevRes Programs page; recommend, never plan it",
+        "items": items.iter().take(40).map(|p| json!({
+            "name": p["name"], "publisher": p["publisher"], "version": p["version"], "size_gb": gb(&p["size"]),
+            "installed_days_ago": days(&p["installed"]), "last_used_days_ago": days(&p["last_used"]),
+            "shared_runtime": p["runtime"], "risk": p["risk"], "toolchain": p["toolchain"],
+        })).collect::<Vec<_>>(),
     })
 }
 

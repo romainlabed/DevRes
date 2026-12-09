@@ -151,10 +151,43 @@ pub fn compute(st: &State) -> Value {
         }
     }
 
+    // installed programs, big and unused (from the last computed list)
+    let s = st.settings.read().unwrap().clone();
+    if s.modules.programs && s.programs.candidates {
+        let since = history::exes(&db).1;
+        if let Some((_, list)) = history::get_scan(&db, "programs") {
+            out.extend(program_candidates(&list, &s.programs, since, now));
+        }
+    }
+
     let ignored = st.settings.read().unwrap().ignored.clone();
     out.retain(|c| !ignored.iter().any(|i| c["id"].as_str() == Some(i)));
     out.sort_by_key(|c| std::cmp::Reverse(c["gain"].as_u64().unwrap_or(0)));
     json!({ "items": out, "observed_secs": observed })
+}
+
+/// Programs over the size threshold that nobody ran for `idle_days` (or that DevRes never saw running in that time).
+/// Shared components, critical or depended-on programs are never offered.
+pub fn program_candidates(list: &Value, cfg: &crate::settings::Programs, since: Option<i64>, now: i64) -> Vec<Value> {
+    let min = (cfg.min_size_gb * 1_073_741_824.0) as u64;
+    let window = cfg.idle_days as i64 * DAY;
+    list["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["hidden"] != true && p["runtime"].is_null() && !matches!(p["risk"].as_str(), Some("critical" | "danger")))
+        .filter(|p| p["size"].as_u64().unwrap_or(0) >= min)
+        .filter_map(|p| {
+            let idle = match p["last_used"].as_i64() {
+                Some(t) => now - t,
+                None => now - since?, // never seen since DevRes started watching
+            };
+            (idle >= window).then(|| {
+                let detail = [p["publisher"].as_str().unwrap_or(""), p["version"].as_str().unwrap_or("")].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(" · ");
+                item("program", "disk", p["name"].as_str().unwrap_or("").into(), detail, p["size"].as_u64().unwrap_or(0), Some(idle), json!({ "type": "uninstall", "key": p["key"] }))
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -164,5 +197,25 @@ mod tests {
         assert_eq!(super::parse_rfc3339("1970-01-02T00:00:00Z"), None);
         assert_eq!(super::parse_rfc3339("2026-12-08T00:00:00.5Z"), Some(1796688000));
         assert_eq!(super::parse_rfc3339("0001-01-01T00:00:00Z"), None);
+    }
+
+    #[test]
+    fn offers_big_unused_programs_only() {
+        use serde_json::json;
+        let cfg = crate::settings::Programs::default();
+        let now = 1_000 * super::DAY;
+        let gb = 1u64 << 30;
+        let p = |name: &str, size: u64, last: Option<i64>, risk: &str, runtime: Option<&str>| json!({ "key": name, "name": name, "size": size, "last_used": last, "risk": risk, "runtime": runtime, "hidden": false });
+        let list = json!({ "items": [
+            p("old", 2 * gb, Some(now - 100 * super::DAY), "ok", None),
+            p("recent", 2 * gb, Some(now - 5 * super::DAY), "ok", None),
+            p("small", gb / 10, Some(now - 100 * super::DAY), "ok", None),
+            p("needed", 2 * gb, Some(now - 100 * super::DAY), "danger", None),
+            p("runtime", 2 * gb, None, "warn", Some("dotnet")),
+            p("never", 2 * gb, None, "ok", None),
+        ]});
+        let names = |v: Vec<serde_json::Value>| v.iter().map(|c| c["label"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(names(super::program_candidates(&list, &cfg, Some(now - 10 * super::DAY), now)), vec!["old"]);
+        assert_eq!(names(super::program_candidates(&list, &cfg, Some(now - 200 * super::DAY), now)), vec!["old", "never"]);
     }
 }
