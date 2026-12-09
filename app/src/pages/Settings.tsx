@@ -1,22 +1,24 @@
-import { useState } from "react";
+import { ReactNode, useEffect, useState } from "react";
 import { check, Update } from "@tauri-apps/plugin-updater";
-import { Bell, Cpu, Download, HardDrive, History, Monitor, Moon, Palette, Sun, EyeOff } from "lucide-react";
+import { Bell, Cog, Cpu, Sparkles, Download, HardDrive, Monitor, Moon, Palette, Plug, Sun, EyeOff } from "lucide-react";
 import { Settings as S } from "../api";
 import { useSettings, useSnap } from "../App";
 import { useT } from "../i18n";
-import { BusyIcon, Card, Seg, Setting, Switch, useRunner } from "../ui";
+import { BusyIcon, Card, PillMenu, RangeField, Seg, Setting, Switch, useRunner } from "../ui";
+import { AiProviderCard, AiRightsCard, AiUsageCard, McpCard } from "./Ai";
 
-function Num({ value, onChange, min, max, step = 1, suffix }: { value: number; onChange: (v: number) => void; min: number; max: number; step?: number; suffix?: string }) {
-  return (
-    <div className="row" style={{ gap: 6 }}>
-      <input className="input" type="number" style={{ width: 86, textAlign: "right" }} min={min} max={max} step={step} value={value}
-        onChange={(e) => { const v = parseFloat(e.target.value); if (!isNaN(v)) onChange(Math.min(max, Math.max(min, v))); }} />
-      {suffix && <span className="muted">{suffix}</span>}
-    </div>
-  );
-}
+type Tab = "appearance" | "general" | "modules" | "storage" | "alerts" | "ai" | "integration" | "updates";
+
+// the tab lives in location.hash so other screens can open one (e.g. "#ai" from the AI panel)
+const fromHash = () => (location.hash.slice(1) || "appearance") as Tab;
 
 export default function Settings() {
+  const [tab, setTab] = useState<Tab>(fromHash);
+  useEffect(() => {
+    const on = () => setTab(fromHash());
+    addEventListener("hashchange", on);
+    return () => removeEventListener("hashchange", on);
+  }, []);
   const t = useT();
   const snap = useSnap();
   const { settings: s, update } = useSettings();
@@ -27,95 +29,113 @@ export default function Settings() {
   const al = (p: Partial<S["alerts"]>) => update({ alerts: { ...s.alerts, ...p } });
   const volumes = snap?.storage?.volumes ?? [];
 
+  const sections: [Tab, string, string, ReactNode, ReactNode][] = [
+    ["appearance", t("Apparence"), t("Thème et langue de l'application."), <Palette size={17} />, (
+      <Card>
+        <Setting title={t("Thème")}>
+          <Seg value={s.theme} onChange={(v) => update({ theme: v })} options={[["system", <><Monitor size={14} />{t("Système")}</>], ["light", <><Sun size={14} />{t("Clair")}</>], ["dark", <><Moon size={14} />{t("Sombre")}</>]]} />
+        </Setting>
+        <Setting title={t("Langue")} desc={t("Utilisée aussi par l'assistant IA.")}>
+          <Seg value={s.language} onChange={(v) => update({ language: v })} options={[["fr", "Français"], ["en", "English"]]} />
+        </Setting>
+      </Card>
+    )],
+    ["general", t("Général"), t("Démarrage, collecte des mesures et historique."), <Cog size={17} />, (
+      <Card>
+        <Setting title={t("Collecte en arrière-plan")} desc={t("Continue à mesurer quand la fenêtre est fermée (icône dans la barre des tâches). Sinon, seulement quand elle est ouverte.")}>
+          <Switch checked={s.background} onChange={(v) => update({ background: v })} />
+        </Setting>
+        <Setting title={t("Démarrer avec Windows")}><Switch checked={s.autostart} onChange={(v) => update({ autostart: v })} /></Setting>
+        <Setting title={t("Démarrer réduite")}><Switch checked={s.start_minimized} onChange={(v) => update({ start_minimized: v })} /></Setting>
+        <Setting title={t("Fréquence fenêtre ouverte")}><RangeField value={s.interval_fg_ms / 1000} min={1} max={30} def={2} onChange={(v) => update({ interval_fg_ms: v * 1000 })} unit="s" /></Setting>
+        <Setting title={t("Fréquence en arrière-plan")}><RangeField value={s.interval_bg_ms / 1000} min={10} max={600} step={10} def={30} onChange={(v) => update({ interval_bg_ms: v * 1000 })} unit="s" /></Setting>
+        <Setting title={t("Conservation de l'historique")}><RangeField value={s.retention_days} min={7} max={365} def={90} onChange={(v) => update({ retention_days: v })} unit={t("jours")} /></Setting>
+      </Card>
+    )],
+    ["modules", t("Modules"), t("Ce que DevRes mesure."), <Cpu size={17} />, (
+      <Card>
+        <Setting title={t("Mémoire Windows")}><Switch checked={s.modules.ram_windows} onChange={(v) => mod({ ram_windows: v })} /></Setting>
+        <Setting title={t("Mémoire WSL")}><Switch checked={s.modules.ram_wsl} onChange={(v) => mod({ ram_wsl: v })} /></Setting>
+        <Setting title={t("Docker (conteneurs, images, volumes)")}><Switch checked={s.modules.docker} onChange={(v) => mod({ docker: v })} /></Setting>
+        <Setting title={t("Stockage (volumes, disques virtuels, analyses)")}><Switch checked={s.modules.storage} onChange={(v) => mod({ storage: v })} /></Setting>
+      </Card>
+    )],
+    ["storage", t("Stockage"), t("Analyses de disque et suggestions de nettoyage masquées."), <HardDrive size={17} />, (<>
+      <Card title={t("Analyses de disque")} icon={<HardDrive size={16} />}>
+        {volumes.map((v) => (
+          <Setting key={v.mount} title={v.mount} desc={v.label}>
+            <PillMenu field width={160} label={v.mount} value={s.scan_modes[v.mount] ?? "manual"} onChange={(m) => update({ scan_modes: { ...s.scan_modes, [v.mount]: m } })} options={[
+              { value: "manual", label: t("Manuelle") },
+              { value: "scheduled", label: t("Planifiée") },
+              { value: "off", label: t("Désactivée") },
+            ]} />
+          </Setting>
+        ))}
+        <Setting title={t("Fréquence des analyses planifiées")}><RangeField value={s.scan_every_hours} min={1} max={168} def={24} onChange={(v) => update({ scan_every_hours: v })} unit="h" /></Setting>
+        <div className="setting" style={{ display: "block" }}>
+          <div className="txt"><b>{t("Dossiers exclus")}</b><small>{t("un chemin par ligne")}</small></div>
+          <textarea className="input" rows={4} style={{ width: "100%", marginTop: 8 }} value={excl} onChange={(e) => setExcl(e.target.value)}
+            onBlur={() => update({ exclusions: excl.split("\n").map((x) => x.trim()).filter(Boolean) })} />
+        </div>
+      </Card>
+      <Card title={t("Suggestions masquées")} icon={<EyeOff size={16} />}>
+        {s.ignored.length === 0 ? <div className="muted" style={{ fontSize: 13 }}>{t("Aucune. Utilisez l'œil barré sur une ligne de Nettoyage pour ne plus la voir.")}</div> : (
+          <div className="list">
+            {s.ignored.map((id) => (
+              <div className="li" key={id} style={{ padding: "6px 2px" }}>
+                <span className="grow ellipsis mono" title={id} style={{ fontSize: 12.5 }}>{id.split(":").slice(1).join(":")}</span>
+                <button className="btn sm" onClick={() => update({ ignored: s.ignored.filter((x) => x !== id) })}>{t("Réafficher")}</button>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+    </>)],
+    ["alerts", t("Alertes"), t("Notifications Windows quand un seuil est dépassé."), <Bell size={17} />, (
+      <Card>
+        <Setting title={t("Notifications")}><Switch checked={s.alerts.enabled} onChange={(v) => al({ enabled: v })} /></Setting>
+        <Setting title={t("WSL au-dessus de")}><RangeField value={s.alerts.wsl_total_gb} min={1} max={64} def={10} onChange={(v) => al({ wsl_total_gb: v })} unit={t("Go")} /></Setting>
+        <Setting title={t("dont cache au-dessus de")}><RangeField value={s.alerts.wsl_cache_gb} min={0} max={64} def={8} onChange={(v) => al({ wsl_cache_gb: v })} unit={t("Go")} /></Setting>
+        <Setting title={t("Espace libre sous")}><RangeField value={s.alerts.disk_free_pct} min={1} max={50} def={15} onChange={(v) => al({ disk_free_pct: v })} unit="%" /></Setting>
+        <Setting title={t("Disque virtuel gonflé de plus de")}><RangeField value={s.alerts.vhdx_bloat_gb} min={1} max={200} def={20} onChange={(v) => al({ vhdx_bloat_gb: v })} unit={t("Go")} /></Setting>
+      </Card>
+    )],
+    ["ai", t("Assistant IA"), t("Fournisseur, modèle, consommation et droits accordés au panneau IA."), <Sparkles size={17} />, (<>
+      <AiProviderCard />
+      <AiUsageCard />
+      <AiRightsCard />
+    </>)],
+    ["integration", t("Intégration"), t("Connecter DevRes à Claude Code et aux autres agents de code."), <Plug size={17} />, <McpCard />],
+    ["updates", t("Mises à jour"), t("Version installée et mises à jour automatiques."), <Download size={17} />, (
+      <Card>
+        <Setting title={upd ? t("Version {v} disponible", { v: upd.version }) : upd === null ? t("Vous avez la dernière version.") : t("Rechercher une mise à jour")}>
+          {upd ? (
+            <button className="btn primary" disabled={busy === "inst"} onClick={() => run("inst", async () => { await upd.downloadAndInstall(); })}>
+              <BusyIcon on={busy === "inst"} icon={<Download size={15} />} />{t("Installer et redémarrer")}
+            </button>
+          ) : (
+            <button className="btn" disabled={busy === "chk"} onClick={() => run("chk", () => check(), { done: (u) => { setUpd(u); return u ? t("Version {v} disponible", { v: u.version }) : t("Vous avez la dernière version."); } })}>
+              <BusyIcon on={busy === "chk"} icon={<Download size={15} />} />{t("Vérifier")}
+            </button>
+          )}
+        </Setting>
+      </Card>
+    )],
+  ];
+  const cur = sections.find((x) => x[0] === tab) ?? sections[0];
+
   return (
     <div className="page">
       <div className="page-head"><div><h1>{t("Paramètres")}</h1></div></div>
-      <div className="grid g2">
-        <div className="stack">
-          <Card title={t("Apparence")} icon={<Palette size={16} />}>
-            <Setting title={t("Thème")}>
-              <Seg value={s.theme} onChange={(v) => update({ theme: v })} options={[["system", <><Monitor size={14} />{t("Système")}</>], ["light", <><Sun size={14} />{t("Clair")}</>], ["dark", <><Moon size={14} />{t("Sombre")}</>]]} />
-            </Setting>
-            <Setting title={t("Langue")}>
-              <Seg value={s.language} onChange={(v) => update({ language: v })} options={[["fr", "Français"], ["en", "English"]]} />
-            </Setting>
-          </Card>
-
-          <Card title={t("Exécution")} icon={<Cpu size={16} />}>
-            <Setting title={t("Collecte en arrière-plan")} desc={t("Continue à mesurer quand la fenêtre est fermée (icône dans la barre des tâches). Sinon, seulement quand elle est ouverte.")}>
-              <Switch checked={s.background} onChange={(v) => update({ background: v })} />
-            </Setting>
-            <Setting title={t("Démarrer avec Windows")}><Switch checked={s.autostart} onChange={(v) => update({ autostart: v })} /></Setting>
-            <Setting title={t("Démarrer réduite")}><Switch checked={s.start_minimized} onChange={(v) => update({ start_minimized: v })} /></Setting>
-            <Setting title={t("Fréquence fenêtre ouverte")}><Num value={s.interval_fg_ms / 1000} min={1} max={60} onChange={(v) => update({ interval_fg_ms: v * 1000 })} suffix="s" /></Setting>
-            <Setting title={t("Fréquence en arrière-plan")}><Num value={s.interval_bg_ms / 1000} min={10} max={3600} onChange={(v) => update({ interval_bg_ms: v * 1000 })} suffix="s" /></Setting>
-          </Card>
-
-          <Card title={t("Modules")} icon={<Cpu size={16} />}>
-            <Setting title={t("Mémoire Windows")}><Switch checked={s.modules.ram_windows} onChange={(v) => mod({ ram_windows: v })} /></Setting>
-            <Setting title={t("Mémoire WSL")}><Switch checked={s.modules.ram_wsl} onChange={(v) => mod({ ram_wsl: v })} /></Setting>
-            <Setting title={t("Docker (conteneurs, images, volumes)")}><Switch checked={s.modules.docker} onChange={(v) => mod({ docker: v })} /></Setting>
-            <Setting title={t("Stockage (volumes, disques virtuels, analyses)")}><Switch checked={s.modules.storage} onChange={(v) => mod({ storage: v })} /></Setting>
-          </Card>
-        </div>
-
-        <div className="stack">
-          <Card title={t("Analyses de disque")} icon={<HardDrive size={16} />}>
-            {volumes.map((v) => (
-              <Setting key={v.mount} title={v.mount} desc={v.label}>
-                <select className="select" value={s.scan_modes[v.mount] ?? "manual"} onChange={(e) => update({ scan_modes: { ...s.scan_modes, [v.mount]: e.target.value } })}>
-                  <option value="manual">{t("Manuelle")}</option>
-                  <option value="scheduled">{t("Planifiée")}</option>
-                  <option value="off">{t("Désactivée")}</option>
-                </select>
-              </Setting>
-            ))}
-            <Setting title={t("Fréquence des analyses planifiées")}><Num value={s.scan_every_hours} min={1} max={24 * 30} onChange={(v) => update({ scan_every_hours: v })} suffix="h" /></Setting>
-            <div className="setting" style={{ display: "block" }}>
-              <div className="txt"><b>{t("Dossiers exclus")}</b><small>{t("un chemin par ligne")}</small></div>
-              <textarea className="input" rows={4} style={{ width: "100%", marginTop: 8 }} value={excl} onChange={(e) => setExcl(e.target.value)}
-                onBlur={() => update({ exclusions: excl.split("\n").map((x) => x.trim()).filter(Boolean) })} />
-            </div>
-          </Card>
-
-          <Card title={t("Alertes")} icon={<Bell size={16} />}>
-            <Setting title={t("Notifications")}><Switch checked={s.alerts.enabled} onChange={(v) => al({ enabled: v })} /></Setting>
-            <Setting title={t("WSL au-dessus de (Go)")}><Num value={s.alerts.wsl_total_gb} min={1} max={256} onChange={(v) => al({ wsl_total_gb: v })} /></Setting>
-            <Setting title={t("dont cache au-dessus de (Go)")}><Num value={s.alerts.wsl_cache_gb} min={0} max={256} onChange={(v) => al({ wsl_cache_gb: v })} /></Setting>
-            <Setting title={t("Espace libre sous (%)")}><Num value={s.alerts.disk_free_pct} min={1} max={90} onChange={(v) => al({ disk_free_pct: v })} /></Setting>
-            <Setting title={t("Disque virtuel gonflé de plus de (Go)")}><Num value={s.alerts.vhdx_bloat_gb} min={1} max={1024} onChange={(v) => al({ vhdx_bloat_gb: v })} /></Setting>
-          </Card>
-
-          <Card title={t("Suggestions masquées")} icon={<EyeOff size={16} />}>
-            {s.ignored.length === 0 ? <div className="muted" style={{ fontSize: 13 }}>{t("Aucune. Utilisez l'œil barré sur une ligne de Nettoyage pour ne plus la voir.")}</div> : (
-              <div className="list">
-                {s.ignored.map((id) => (
-                  <div className="li" key={id} style={{ padding: "6px 2px" }}>
-                    <span className="grow ellipsis mono" title={id} style={{ fontSize: 12.5 }}>{id.split(":").slice(1).join(":")}</span>
-                    <button className="btn sm" onClick={() => update({ ignored: s.ignored.filter((x) => x !== id) })}>{t("Réafficher")}</button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </Card>
-
-          <Card title={t("Historique")} icon={<History size={16} />}>
-            <Setting title={t("Conservation")}><Num value={s.retention_days} min={1} max={365} onChange={(v) => update({ retention_days: v })} suffix={t("jours")} /></Setting>
-          </Card>
-
-          <Card title={t("Mises à jour")} icon={<Download size={16} />}>
-            <Setting title={upd ? t("Version {v} disponible", { v: upd.version }) : upd === null ? t("Vous avez la dernière version.") : t("Mises à jour")}>
-              {upd ? (
-                <button className="btn primary" disabled={busy === "inst"} onClick={() => run("inst", async () => { await upd.downloadAndInstall(); })}>
-                  <BusyIcon on={busy === "inst"} icon={<Download size={15} />} />{t("Installer et redémarrer")}
-                </button>
-              ) : (
-                <button className="btn" disabled={busy === "chk"} onClick={() => run("chk", () => check(), { done: (u) => { setUpd(u); return u ? t("Version {v} disponible", { v: u.version }) : t("Vous avez la dernière version."); } })}>
-                  <BusyIcon on={busy === "chk"} icon={<Download size={15} />} />{t("Vérifier")}
-                </button>
-              )}
-            </Setting>
-          </Card>
+      <div className="settings-layout">
+        <nav className="settings-nav">
+          {sections.map(([id, label, , icon]) => (
+            <button key={id} className={`nav ${id === cur[0] ? "active" : ""}`} aria-current={id === cur[0] ? "page" : undefined} onClick={() => { location.hash = id; }}>{icon}{label}</button>
+          ))}
+        </nav>
+        <div className="settings-body" key={cur[0]}>
+          <div className="settings-head"><h2>{cur[1]}</h2><p>{cur[2]}</p></div>
+          <div className="stack">{cur[4]}</div>
         </div>
       </div>
     </div>

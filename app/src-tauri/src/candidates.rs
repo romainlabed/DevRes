@@ -24,7 +24,7 @@ pub fn parse_rfc3339(s: &str) -> Option<i64> {
     Some(days * DAY + h * 3600 + mi * 60 + se)
 }
 
-fn item(kind: &str, resource: &str, label: String, detail: String, gain: u64, idle: Option<i64>, action: Value) -> Value {
+pub fn item(kind: &str, resource: &str, label: String, detail: String, gain: u64, idle: Option<i64>, action: Value) -> Value {
     json!({ "id": format!("{kind}:{label}:{detail}"), "kind": kind, "resource": resource, "label": label, "detail": detail, "gain": gain, "idle_secs": idle, "action": action })
 }
 

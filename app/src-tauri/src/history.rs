@@ -17,8 +17,11 @@ pub fn open(dir: &Path) -> rusqlite::Result<Connection> {
             kind TEXT NOT NULL, key TEXT NOT NULL, label TEXT, first_seen INTEGER, last_seen INTEGER,
             last_active INTEGER, counter REAL, PRIMARY KEY(kind, key));
          CREATE TABLE IF NOT EXISTS scans(target TEXT PRIMARY KEY, ts INTEGER, data TEXT);
-         CREATE TABLE IF NOT EXISTS cleanups(ts INTEGER NOT NULL, kind TEXT, label TEXT, gain INTEGER);",
+         CREATE TABLE IF NOT EXISTS cleanups(ts INTEGER NOT NULL, kind TEXT, label TEXT, gain INTEGER);
+         CREATE TABLE IF NOT EXISTS ai_usage(ts INTEGER NOT NULL, provider TEXT, model TEXT, input INTEGER, output INTEGER);",
     )?;
+    // added with the AI agent: who ran the cleanup (app, ai, mcp); fails harmlessly once the column exists
+    let _ = c.execute("ALTER TABLE cleanups ADD COLUMN source TEXT", []);
     Ok(c)
 }
 
@@ -103,16 +106,17 @@ pub fn observed_secs(c: &Connection) -> i64 {
     c.query_row("SELECT MIN(ts) FROM samples", [], |r| r.get::<_, Option<i64>>(0)).ok().flatten().map(|t| now() - t).unwrap_or(0)
 }
 
-/// Logs a cleanup done from the app (gain is the estimate shown at the time).
-pub fn add_cleanup(c: &Connection, kind: &str, label: &str, gain: u64) -> rusqlite::Result<()> {
-    c.execute("INSERT INTO cleanups(ts, kind, label, gain) VALUES(?1, ?2, ?3, ?4)", params![now(), kind, label, gain as i64]).map(|_| ())
+/// Logs a cleanup (gain is measured when the action reports it, else the estimate shown at the time).
+/// source: app (Cleanup page), ai (assistant panel) or mcp (coding agent).
+pub fn add_cleanup(c: &Connection, kind: &str, label: &str, gain: u64, source: &str) -> rusqlite::Result<()> {
+    c.execute("INSERT INTO cleanups(ts, kind, label, gain, source) VALUES(?1, ?2, ?3, ?4, ?5)", params![now(), kind, label, gain as i64, source]).map(|_| ())
 }
 
 /// Cleanups of the last `secs` seconds, newest first.
 pub fn cleanups(c: &Connection, secs: i64) -> rusqlite::Result<Vec<Value>> {
-    let mut st = c.prepare("SELECT ts, kind, label, gain FROM cleanups WHERE ts >= ?1 ORDER BY ts DESC")?;
+    let mut st = c.prepare("SELECT ts, kind, label, gain, COALESCE(source, 'app') FROM cleanups WHERE ts >= ?1 ORDER BY ts DESC")?;
     let rows = st.query_map(params![now() - secs], |r| {
-        Ok(json!({ "ts": r.get::<_, i64>(0)?, "kind": r.get::<_, String>(1)?, "label": r.get::<_, String>(2)?, "gain": r.get::<_, i64>(3)? }))
+        Ok(json!({ "ts": r.get::<_, i64>(0)?, "kind": r.get::<_, String>(1)?, "label": r.get::<_, String>(2)?, "gain": r.get::<_, i64>(3)?, "source": r.get::<_, String>(4)? }))
     })?;
     rows.collect()
 }
@@ -133,6 +137,20 @@ pub fn get_scan(c: &Connection, target: &str) -> Option<(i64, Value)> {
 pub fn scans_ts(c: &Connection) -> Vec<(String, i64)> {
     let Ok(mut st) = c.prepare("SELECT target, ts FROM scans") else { return vec![] };
     st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map(|r| r.flatten().collect()).unwrap_or_default()
+}
+
+/// Tokens of one AI API call (kept past the history retention: it is the spending record).
+pub fn add_ai_usage(c: &Connection, provider: &str, model: &str, input: u64, output: u64) -> rusqlite::Result<()> {
+    c.execute("INSERT INTO ai_usage(ts, provider, model, input, output) VALUES(?1, ?2, ?3, ?4, ?5)", params![now(), provider, model, input as i64, output as i64]).map(|_| ())
+}
+
+/// AI usage of the last `secs` seconds, per provider and model.
+pub fn ai_usage(c: &Connection, secs: i64) -> rusqlite::Result<Vec<Value>> {
+    let mut st = c.prepare("SELECT provider, model, COUNT(*), SUM(input), SUM(output) FROM ai_usage WHERE ts >= ?1 GROUP BY provider, model ORDER BY SUM(input) + SUM(output) DESC")?;
+    let rows = st.query_map(params![now() - secs], |r| {
+        Ok(json!({ "provider": r.get::<_, String>(0)?, "model": r.get::<_, String>(1)?, "calls": r.get::<_, i64>(2)?, "input": r.get::<_, i64>(3)?, "output": r.get::<_, i64>(4)? }))
+    })?;
+    rows.collect()
 }
 
 pub fn prune(c: &Connection, retention_days: u32) -> rusqlite::Result<()> {
@@ -163,13 +181,30 @@ mod tests {
     fn cleanups_are_logged_newest_first() {
         let dir = std::env::temp_dir().join(format!("devres-cl-{}", std::process::id()));
         let c = open(&dir).unwrap();
-        add_cleanup(&c, "image", "old", 5).unwrap();
+        add_cleanup(&c, "image", "old", 5, "app").unwrap();
         c.execute("UPDATE cleanups SET ts = ts - 10", []).unwrap();
-        add_cleanup(&c, "dev_cache", "new", 7).unwrap();
+        add_cleanup(&c, "dev_cache", "new", 7, "mcp").unwrap();
         let v = cleanups(&c, 3600).unwrap();
         assert_eq!(v.len(), 2);
         assert_eq!(v[0]["label"], "new");
         assert_eq!(v[1]["gain"], 5);
+        assert_eq!(v[0]["source"], "mcp");
+        drop(c);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn ai_usage_sums_per_model_within_period() {
+        let dir = std::env::temp_dir().join(format!("devres-ai-{}", std::process::id()));
+        let c = open(&dir).unwrap();
+        add_ai_usage(&c, "claude", "h", 100, 10).unwrap();
+        add_ai_usage(&c, "claude", "h", 50, 5).unwrap();
+        add_ai_usage(&c, "openai", "g", 1, 1).unwrap();
+        c.execute("UPDATE ai_usage SET ts = ts - 100000 WHERE model = 'g'", []).unwrap();
+        let v = ai_usage(&c, 3600).unwrap();
+        assert_eq!(v.len(), 1);
+        assert_eq!((v[0]["calls"].as_i64(), v[0]["input"].as_i64(), v[0]["output"].as_i64()), (Some(2), Some(150), Some(15)));
+        assert_eq!(ai_usage(&c, 1_000_000).unwrap().len(), 2);
         drop(c);
         std::fs::remove_dir_all(dir).ok();
     }

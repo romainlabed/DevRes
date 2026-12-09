@@ -6,8 +6,10 @@ pub mod commands;
 pub mod docker;
 pub mod elevated;
 pub mod history;
+pub mod mcp;
 pub mod scan;
 pub mod settings;
+pub mod tools;
 pub mod util;
 pub mod winsys;
 pub mod wsl;
@@ -87,6 +89,7 @@ pub fn run() {
                 show(app.handle());
             }
             collector::run(app.handle().clone());
+            mcp::run(app.handle().clone());
             Ok(())
         })
         .on_window_event(|w, e| {
@@ -132,7 +135,12 @@ pub fn run() {
             commands::ai_ollama_models,
             commands::ai_set_key,
             commands::ai_preview,
-            commands::ai_analyze,
+            commands::ai_chat,
+            commands::ai_reset,
+            commands::ai_usage,
+            commands::ai_execute,
+            commands::mcp_info,
+            commands::mcp_regen_token,
             commands::app_version,
         ])
         .build(tauri::generate_context!())

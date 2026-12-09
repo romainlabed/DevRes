@@ -1,5 +1,5 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { AlertTriangle, ArrowRight, Check, CheckCircle2, ChevronDown, ChevronRight, Loader2, XCircle } from "lucide-react";
+import { AlertTriangle, ArrowRight, Check, CheckCircle2, ChevronDown, ChevronRight, Loader2, Minus, Plus, RotateCcw, Wand2, XCircle } from "lucide-react";
 import { ResponsiveContainer, Treemap as RTreemap } from "recharts";
 import { bytes, bytesParts, TreeNode } from "./api";
 import { useT } from "./i18n";
@@ -244,43 +244,103 @@ export function ChartTip({ active, payload, label, fmt }: any) {
   );
 }
 
-/** Compact pill that opens a small menu of options (replaces a native <select>). */
-export function PillMenu<T extends string>({ value, options, onChange, label, onOpenChange }: {
+/** Menu of options opening on click (replaces a native <select>): a compact pill, or with `field` a full-size form field. */
+export function PillMenu<T extends string>({ value, options, onChange, label, onOpenChange, field, width }: {
   value: T;
-  options: { value: T; label: ReactNode; hint?: ReactNode; icon?: ReactNode }[];
+  options: { value: T; label: ReactNode; hint?: ReactNode; icon?: ReactNode; group?: string }[];
   onChange: (v: T) => void;
   label: string;
   onOpenChange?: (open: boolean) => void;
+  field?: boolean;
+  width?: number;
 }) {
   const [open, setOpenState] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const setOpen = (o: boolean) => { setOpenState(o); onOpenChange?.(o); };
   useEffect(() => {
     if (!open) return;
+    const items = () => [...(box.current?.querySelectorAll<HTMLButtonElement>(".pmenu-item") ?? [])];
+    (items().find((b) => b.classList.contains("on")) ?? items()[0])?.focus();
     const close = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { setOpen(false); box.current?.querySelector<HTMLButtonElement>(".pmenu-btn")?.focus(); }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const l = items(), i = l.indexOf(document.activeElement as HTMLButtonElement);
+        l[(i + (e.key === "ArrowDown" ? 1 : l.length - 1)) % l.length]?.focus();
+      }
+    };
     document.addEventListener("mousedown", close);
-    document.addEventListener("keydown", esc);
-    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", esc); };
+    document.addEventListener("keydown", key);
+    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", key); };
   }, [open]);
   const cur = options.find((o) => o.value === value) ?? options[0];
   return (
-    <div className="pmenu" ref={box}>
-      <button type="button" className={`pmenu-btn ${open ? "open" : ""}`} aria-haspopup="listbox" aria-expanded={open} aria-label={label} title={label} onClick={() => setOpen(!open)}>
-        {cur.icon}{cur.label}<ChevronDown size={13} className="chev-d" />
+    <div className={`pmenu ${field ? "field" : ""}`} ref={box} style={width ? { width } : undefined}>
+      <button type="button" className={`pmenu-btn ${open ? "open" : ""}`} aria-haspopup="listbox" aria-expanded={open} aria-label={label} title={field ? undefined : label} onClick={() => setOpen(!open)}>
+        {cur?.icon}<span className="pmenu-cur">{cur?.label}</span><ChevronDown size={13} className="chev-d" />
       </button>
       {open && (
         <div className="pmenu-list" role="listbox" aria-label={label}>
-          {options.map((o) => (
-            <button key={o.value} type="button" role="option" aria-selected={o.value === value} className={`pmenu-item ${o.value === value ? "on" : ""}`}
-              onClick={() => { onChange(o.value); setOpen(false); }}>
-              <span className="pmenu-ic">{o.icon}</span>
-              <span className="grow"><span className="pmenu-l">{o.label}</span>{o.hint && <span className="pmenu-h">{o.hint}</span>}</span>
-              {o.value === value && <Check size={14} className="pmenu-check" />}
-            </button>
+          {options.map((o, i) => (
+            <div key={o.value} style={{ display: "contents" }}>
+              {o.group && o.group !== options[i - 1]?.group && <div className="pmenu-group">{o.group}</div>}
+              <button type="button" role="option" aria-selected={o.value === value} className={`pmenu-item ${o.value === value ? "on" : ""}`}
+                onClick={() => { onChange(o.value); setOpen(false); }}>
+                {o.icon && <span className="pmenu-ic">{o.icon}</span>}
+                <span className="grow"><span className="pmenu-l">{o.label}</span>{o.hint && <span className="pmenu-h">{o.hint}</span>}</span>
+                {o.value === value && <Check size={14} className="pmenu-check" />}
+              </button>
+            </div>
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+/** Number field with − / + buttons; typing is free and the value is clamped when the field is left (or Enter). */
+export function NumberField({ value, onChange, min, max, step = 1, suffix, label, buttons = true }: {
+  value: number; onChange: (v: number) => void; min: number; max: number; step?: number; suffix?: string; label?: string; buttons?: boolean;
+}) {
+  const [text, setText] = useState(String(value));
+  useEffect(() => setText(String(value)), [value]);
+  const commit = (v: number) => { const c = Math.min(max, Math.max(min, isNaN(v) ? value : v)); setText(String(c)); if (c !== value) onChange(c); };
+  return (
+    <div className="numf">
+      {buttons && <button type="button" tabIndex={-1} aria-label="−" disabled={value <= min} onClick={() => commit(value - step)}><Minus size={13} /></button>}
+      <input inputMode="decimal" aria-label={label} value={text} onChange={(e) => setText(e.target.value.replace(/[^\d.,]/g, ""))}
+        onBlur={() => commit(parseFloat(text.replace(",", ".")))}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+          if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); commit(value + (e.key === "ArrowUp" ? step : -step)); }
+        }}
+        style={{ width: `${Math.max(String(max).length, 2) + 1}ch` }} />
+      {suffix && <span className="numf-suf">{suffix}</span>}
+      {buttons && <button type="button" tabIndex={-1} aria-label="+" disabled={value >= max} onClick={() => commit(value + step)}><Plus size={13} /></button>}
+    </div>
+  );
+}
+
+/** Slider with a "Default" chip, same look as the WSL settings: at the default value it is shown ghosted; the chip resets it. */
+export function RangeField({ value, onChange, min, max, step = 1, unit = "", def }: {
+  value: number; onChange: (v: number) => void; min: number; max: number; step?: number; unit?: string; def: number;
+}) {
+  const t = useT();
+  const isDef = value === def;
+  const v = Math.min(max, Math.max(min, value));
+  const p = ((v - min) / (max - min)) * 100;
+  return (
+    <div className={`wsl-slider ${isDef ? "auto" : ""}`}>
+      <button type="button" className="auto-chip" aria-pressed={isDef} disabled={isDef} onClick={() => onChange(def)}
+        title={isDef ? t("Valeur par défaut : glissez pour la changer") : t("Revenir à la valeur par défaut ({v})", { v: `${def}${unit && ` ${unit}`}` })}>
+        {isDef ? <Wand2 size={12} /> : <RotateCcw size={12} />}{t("Par défaut")}
+      </button>
+      <div className="range-wrap">
+        <input type="range" min={min} max={max} step={step} value={v} style={{ ["--p" as string]: `${p}%` }} onChange={(e) => onChange(+e.target.value)} aria-label={unit || undefined} />
+        <div className="range-ends"><span>{min}{unit && ` ${unit}`}</span><span>{max}{unit && ` ${unit}`}</span></div>
+      </div>
+      <div className="range-val"><b>{value}</b>{unit && <small>{unit}</small>}</div>
     </div>
   );
 }

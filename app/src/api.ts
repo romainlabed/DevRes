@@ -45,17 +45,30 @@ export type Settings = {
   exclusions: string[];
   alerts: { enabled: boolean; wsl_total_gb: number; wsl_cache_gb: number; disk_free_pct: number; vhdx_bloat_gb: number };
   retention_days: number;
-  ai: { provider: "claude" | "openai" | "ollama"; model: string; ollama_url: string; masking: "strict" | "args" };
+  ai: {
+    provider: "claude" | "openai" | "ollama"; model: string; ollama_url: string; masking: "strict" | "args";
+    autonomy: Autonomy; confirm: Partial<Record<Sensitive, boolean>>;
+  };
+  mcp: { enabled: boolean; port: number; actions: boolean };
   ignored: string[];
 };
+export type Autonomy = "ask" | "safe" | "all";
+export type Sensitive = "wsl_stop" | "docker_volume" | "duplicates";
 export type Action =
   | { type: "drop_caches" }
   | { type: "docker"; engine: string; kind: string; id: string; op: string }
   | { type: "systemctl"; distro: string; unit: string; action: string }
   | { type: "sparse"; distro: string }
   | { type: "compact"; path: string }
-  | { type: "clean"; distro: string; path: string };
+  | { type: "clean"; distro: string; path: string }
+  | { type: "trash"; path: string; duplicate?: boolean }
+  | { type: "fstrim"; distro: string };
 export type Candidate = { id: string; kind: string; resource: "ram" | "disk"; label: string; detail: string; gain: number; idle_secs: number | null; action: Action };
+/** A suggestion the assistant put in its plan (Candidate + policy). */
+export type Offer = Candidate & { level: "safe" | "risky" | "sensitive"; category: Sensitive | "unknown" | null; confirm: boolean; reason?: string };
+export type AiEvent = { type: "text"; text: string } | { type: "tool"; name: string } | { type: "plan"; summary: string; items: Offer[] };
+export type ExecResult = { id: string; label?: string; ok: boolean; error?: string; estimated?: number; measured?: number | null };
+export type Cleanup = { ts: number; kind: string; label: string; gain: number; source: "app" | "ai" | "mcp" };
 export type TreeNode = { name: string; path: string | null; size: number; dir?: boolean; children?: TreeNode[] };
 export type Sample = { ts: number; win_used: number; win_total: number; standby: number; compressed: number; wsl_real: number; wsl_cache: number; docker_mem: number };
 

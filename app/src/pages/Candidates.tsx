@@ -1,12 +1,12 @@
 import { ReactNode, useEffect, useMemo, useState } from "react";
-import { Box, BrushCleaning, ChevronRight, Clock, Cog, Database, EyeOff, FolderX, HardDrive, History, Image, Layers, MemoryStick, Scissors, ShieldAlert, ShieldCheck, Sparkles, Wrench } from "lucide-react";
-import { Action, ago, bytes, call, Candidate, duration } from "../api";
+import { Box, BrushCleaning, Copy, ChevronRight, Clock, Cog, Database, EyeOff, FolderX, HardDrive, History, Image, Layers, MemoryStick, Scissors, ShieldAlert, ShieldCheck, Sparkles, Wrench } from "lucide-react";
+import { Action, ago, bytes, call, Candidate, Cleanup, duration } from "../api";
 import { useSettings } from "../App";
 import { useT } from "../i18n";
 import { BusyIcon, Card, Empty, Seg, Stat, useRunner } from "../ui";
 import { useCandidates } from "./Overview";
 
-const KIND: Record<string, [string, ReactNode]> = {
+export const KIND: Record<string, [string, ReactNode]> = {
   wsl_cache: ["Cache WSL", <MemoryStick size={17} />],
   service: ["Service inactif", <Cog size={17} />],
   container: ["Conteneur inactif", <Box size={17} />],
@@ -16,6 +16,8 @@ const KIND: Record<string, [string, ReactNode]> = {
   build_cache: ["Cache de build", <Layers size={17} />],
   vhdx: ["Disque virtuel gonflé", <HardDrive size={17} />],
   dev_cache: ["Cache de dev", <FolderX size={17} />],
+  win_cache: ["Cache de dev Windows", <FolderX size={17} />],
+  duplicate: ["Doublon", <Copy size={17} />],
 };
 
 // age comes from the creation date, not from observed inactivity
@@ -32,6 +34,8 @@ export function useActionRunner() {
     : a.type === "systemctl" ? call("systemctl", { distro: a.distro, unit: a.unit, action: a.action })
     : a.type === "sparse" ? call("set_sparse", { distro: a.distro, on: true })
     : a.type === "compact" ? call("compact_vhdx", { path: a.path })
+    : a.type === "trash" ? call("trash_path", { path: a.path })
+    : a.type === "fstrim" ? call("fstrim", { distro: a.distro })
     : call("clean_path", { distro: a.distro, path: a.path });
   const exec = (key: string, a: Action, label: string, onDone?: () => void) => {
     const mk = (title: string, body: string, danger = true, steps?: string[]) => ({ title, body, danger, steps });
@@ -72,6 +76,13 @@ export function useActionRunner() {
           confirm: mk(t("Nettoyer {name} ?", { name: a.path }), t("Le dossier est supprimé. Il se recrée au prochain npm install / cargo build / pip install.")),
           done: (n) => { onDone?.(); return t("Libéré : {n}", { n: bytes(n) }); },
         });
+      case "trash":
+        return run(key, () => call("trash_path", { path: a.path }), {
+          confirm: mk(t("Envoyer {name} à la Corbeille ?", { name: a.path }), t("La place n'est rendue qu'une fois la Corbeille vidée.")),
+          done: () => { onDone?.(); },
+        });
+      case "fstrim":
+        return run(key, () => call("fstrim", { distro: a.distro }), { done: () => { onDone?.(); } });
     }
   };
   const buttonLabel = (a: Action) =>
@@ -80,6 +91,7 @@ export function useActionRunner() {
     : a.type === "systemctl" ? t("Arrêter")
     : a.type === "sparse" ? t("Activer sparse")
     : a.type === "compact" ? t("Compacter")
+    : a.type === "trash" ? t("Corbeille")
     : t("Nettoyer");
   return { exec, perform, busy, buttonLabel };
 }
@@ -157,7 +169,6 @@ export function CandidateRow({ c, onDone, checked, onCheck }: { c: Candidate; on
   );
 }
 
-type Cleanup = { ts: number; kind: string; label: string; gain: number };
 
 /** Cleans several suggestions after one confirmation that lists them. */
 function useBatch(reload: () => void) {
@@ -296,6 +307,7 @@ export default function Candidates() {
                 <span className="muted" style={{ minWidth: 110 }}>{t("il y a {t}", { t: ago(c.ts) })}</span>
                 <span className="grow ellipsis name" title={c.label}>{c.label}</span>
                 <span className="muted">{t(KIND[c.kind]?.[0] ?? c.kind)}</span>
+                {c.source !== "app" && <span className="badge acc">{c.source === "mcp" ? "MCP" : t("IA")}</span>}
                 <span className="num" style={{ minWidth: 80, textAlign: "right" }}>{bytes(c.gain)}</span>
               </div>
             ))}

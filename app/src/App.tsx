@@ -1,6 +1,6 @@
 import { createContext, ReactNode, useContext, useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Bot, Boxes, Cog, Gauge, HardDrive, MemoryStick, Minus, Moon, BrushCleaning, Sliders, Square, Sun, X } from "lucide-react";
+import { Boxes, Cog, Gauge, HardDrive, MemoryStick, Minus, Moon, BrushCleaning, Sliders, Square, Sun, X } from "lucide-react";
 import { call, Settings, setFormatLang, Snapshot, useSnapshot } from "./api";
 import { LangContext, translate } from "./i18n";
 import { UiProvider } from "./ui";
@@ -10,7 +10,7 @@ import Docker from "./pages/Docker";
 import Storage from "./pages/Storage";
 import Candidates from "./pages/Candidates";
 import WslSettings from "./pages/WslSettings";
-import Ai from "./pages/Ai";
+import AiPanel from "./AiPanel";
 import SettingsPage from "./pages/Settings";
 
 type SettingsCtx = { settings: Settings; update: (patch: Partial<Settings>) => Promise<void> };
@@ -20,7 +20,7 @@ export const useSettings = () => useContext(SCtx);
 const SnapCtx = createContext<Snapshot | null>(null);
 export const useSnap = () => useContext(SnapCtx);
 
-export type Page = "overview" | "memory" | "docker" | "storage" | "candidates" | "wsl" | "ai" | "settings";
+export type Page = "overview" | "memory" | "docker" | "storage" | "candidates" | "wsl" | "settings";
 const NavCtx = createContext<(p: Page) => void>(() => {});
 export const useNav = () => useContext(NavCtx);
 
@@ -76,11 +76,10 @@ export default function App() {
   const nav2: [Page, string, ReactNode][] = [
     ["candidates", "Nettoyage", <BrushCleaning size={18} />],
     ["wsl", "Réglages WSL", <Sliders size={18} />],
-    ["ai", "Assistant IA", <Bot size={18} />],
   ];
   const Pages: Record<Page, () => ReactNode> = {
     overview: Overview, memory: Memory, docker: Docker, storage: Storage,
-    candidates: Candidates, wsl: WslSettings, ai: Ai, settings: SettingsPage,
+    candidates: Candidates, wsl: WslSettings, settings: SettingsPage,
   };
   const Current = Pages[page];
   const item = ([p, label, icon]: [Page, string, ReactNode]) => (
@@ -127,6 +126,7 @@ export default function App() {
                 <main className="main">
                   <Current key={page} />
                 </main>
+                <AiPanel />
               </div>
             </UiProvider>
           </NavCtx.Provider>

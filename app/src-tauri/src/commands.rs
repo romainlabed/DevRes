@@ -2,7 +2,7 @@
 
 use crate::collector::State;
 use crate::settings::Settings;
-use crate::{agent, ai, candidates, docker, elevated, history, scan, settings, wsl};
+use crate::{agent, ai, candidates, history, scan, settings, tools, wsl};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -65,7 +65,7 @@ pub async fn get_candidates(app: AppHandle) -> R<Value> {
 
 #[tauri::command]
 pub fn log_cleanup(st: tauri::State<State>, kind: String, label: String, gain: u64) -> R<()> {
-    history::add_cleanup(&st.db.lock().unwrap(), &kind, &label, gain).map_err(|e| e.to_string())
+    history::add_cleanup(&st.db.lock().unwrap(), &kind, &label, gain, "app").map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -77,11 +77,7 @@ pub fn cleanups(st: tauri::State<State>, secs: i64) -> R<Vec<Value>> {
 
 #[tauri::command]
 pub async fn drop_caches(app: AppHandle, level: u8) -> R<()> {
-    blocking(app, move |st| {
-        let d = wsl::list().into_iter().find(|d| d.running && d.version == 2).ok_or("no running WSL2 distro")?;
-        st.pool.call(&d.name, json!({ "cmd": "drop_caches", "level": level })).map(|_| ())
-    })
-    .await
+    blocking(app, move |st| tools::drop_caches(st, level)).await
 }
 
 #[tauri::command]
@@ -123,47 +119,22 @@ pub fn wslconfig_set(changes: Vec<(String, String, Option<String>)>) -> R<String
 
 #[tauri::command]
 pub async fn set_sparse(app: AppHandle, distro: String, on: bool) -> R<String> {
-    blocking(app, move |st| {
-        if wsl::list().iter().any(|d| d.name == distro && d.running) {
-            st.pool.retain(&[]);
-            wsl::terminate(&distro)?;
-        }
-        wsl::set_sparse(&distro, on)
-    })
-    .await
+    blocking(app, move |st| tools::set_sparse(st, &distro, on)).await
 }
 
 #[tauri::command]
 pub async fn fstrim(app: AppHandle, distro: String) -> R<String> {
-    blocking(app, move |st| {
-        wsl::validate(&distro)?;
-        let v = st.pool.call(&distro, json!({ "cmd": "fstrim" }))?;
-        Ok(v["output"].as_str().unwrap_or("").to_string())
-    })
-    .await
+    blocking(app, move |st| tools::fstrim(st, &distro)).await
 }
 
 #[tauri::command]
 pub async fn compact_vhdx(app: AppHandle, path: String) -> R<Value> {
-    blocking(app, move |st| {
-        let v = wsl::vhdx_list().into_iter().find(|v| v.path.eq_ignore_ascii_case(&path)).ok_or("unknown virtual disk")?;
-        st.pool.retain(&[]);
-        wsl::shutdown()?;
-        std::thread::sleep(std::time::Duration::from_secs(3));
-        let out = elevated::compact(&v.path)?;
-        let after = wsl::allocated_size(Path::new(&v.path)).unwrap_or(0);
-        Ok(json!({ "before": v.allocated, "after": after, "output": out }))
-    })
-    .await
+    blocking(app, move |st| tools::compact(st, &path)).await
 }
 
 #[tauri::command]
 pub async fn systemctl(app: AppHandle, distro: String, unit: String, action: String) -> R<String> {
-    blocking(app, move |st| {
-        let v = st.pool.call(&distro, json!({ "cmd": "systemctl", "unit": unit, "action": action }))?;
-        Ok(v["output"].as_str().unwrap_or("").to_string())
-    })
-    .await
+    blocking(app, move |st| tools::systemctl(st, &distro, &unit, &action)).await
 }
 
 #[tauri::command]
@@ -173,33 +144,14 @@ pub async fn kill_process(app: AppHandle, distro: String, pid: i64, force: bool)
 
 #[tauri::command]
 pub async fn clean_path(app: AppHandle, distro: String, path: String) -> R<u64> {
-    blocking(app, move |st| {
-        let v = st.pool.call(&distro, json!({ "cmd": "clean", "path": path }))?;
-        // drop it from the cached cache list
-        let db = st.db.lock().unwrap();
-        let key = format!("caches:{distro}");
-        if let Some((_, list)) = history::get_scan(&db, &key) {
-            let kept: Vec<Value> = list.as_array().cloned().unwrap_or_default().into_iter().filter(|c| c["path"] != path).collect();
-            let _ = history::save_scan(&db, &key, &Value::Array(kept));
-        }
-        Ok(v["freed"].as_u64().unwrap_or(0))
-    })
-    .await
+    blocking(app, move |st| tools::clean_path(st, &distro, &path)).await
 }
 
 // ---------- Docker ----------
 
 #[tauri::command]
 pub async fn docker_action(app: AppHandle, engine: String, kind: String, id: String, op: String) -> R<String> {
-    blocking(app, move |st| {
-        let e = st.engines.read().unwrap().iter().find(|e| e.id == engine).cloned().ok_or("unknown engine")?;
-        let r = docker::action(&e.transport, &st.pool, &kind, &id, &op);
-        if kind != "container" || op == "remove" {
-            crate::collector::refresh_docker_df(st);
-        }
-        r
-    })
-    .await
+    blocking(app, move |st| tools::docker_action(st, &engine, &kind, &id, &op)).await
 }
 
 #[tauri::command]
@@ -213,27 +165,9 @@ pub async fn docker_refresh_df(app: AppHandle) -> R<()> {
 
 // ---------- Windows files ----------
 
-fn protected(p: &Path) -> bool {
-    let s = p.display().to_string().to_lowercase();
-    p.parent().is_none()
-        || p.components().count() <= 3
-        || std::env::var("USERPROFILE").is_ok_and(|h| s.trim_end_matches('\\') == h.to_lowercase())
-        || ["\\windows", "\\program files", "\\programdata", "\\$recycle.bin", "\\system volume information"]
-            .iter()
-            .any(|x| s.get(2..).is_some_and(|rest| rest.starts_with(x)))
-        || s.ends_with(".vhdx")
-}
-
 #[tauri::command]
 pub async fn trash_path(app: AppHandle, path: String) -> R<()> {
-    blocking(app, move |_| {
-        let p = Path::new(&path);
-        if !p.is_absolute() || !p.exists() || protected(p) {
-            return Err("refused: protected or missing path".into());
-        }
-        trash::delete(p).map_err(|e| e.to_string())
-    })
-    .await
+    blocking(app, move |_| tools::trash_path(&path)).await
 }
 
 #[tauri::command]
@@ -351,29 +285,64 @@ pub async fn ai_preview(app: AppHandle) -> R<Value> {
     .await
 }
 
+/// One message to the assistant: runs its tool loop, returns events (text, tool, plan).
 #[tauri::command]
-pub async fn ai_analyze(app: AppHandle) -> R<Value> {
-    blocking(app, |st| {
-        let s = st.settings.read().unwrap().clone();
-        ai::analyze(st, &s.ai, &s.language)
+pub async fn ai_chat(app: AppHandle, text: String) -> R<Value> {
+    tauri::async_runtime::spawn_blocking(move || ai::chat(&app.state::<State>(), &text)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn ai_usage(st: tauri::State<State>, secs: i64) -> R<Vec<Value>> {
+    history::ai_usage(&st.db.lock().unwrap(), secs).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn ai_reset(st: tauri::State<State>) {
+    ai::reset(&st)
+}
+
+/// Runs plan items. `approved`: the user clicked to run them; otherwise only what the autonomy allows runs.
+/// `declined` ids are only reported to the model.
+#[tauri::command]
+pub async fn ai_execute(app: AppHandle, ids: Vec<String>, approved: bool, declined: Vec<String>) -> R<Vec<Value>> {
+    let h = app.clone();
+    let r = blocking(app, move |st| {
+        let cfg = st.settings.read().unwrap().ai.clone();
+        let res = tools::run_offers(st, &ids, "ai", |o| {
+            if !approved && tools::needs_confirm(&cfg, &o["action"]) { Err("needs the user's approval".into()) } else { Ok(()) }
+        });
+        let mut note: Vec<String> = res.iter().map(|r| match r["ok"].as_bool() {
+            Some(true) => format!("done {} ({})", r["id"], ai::human_bytes(r["measured"].as_u64().or(r["estimated"].as_u64()).unwrap_or(0))),
+            _ => format!("failed {}: {}", r["id"], r["error"].as_str().unwrap_or("")),
+        }).collect();
+        note.extend(declined.iter().map(|d| format!("declined by the user {d}")));
+        if !note.is_empty() {
+            ai::add_note(st, note.join("; "));
+        }
+        Ok(res)
     })
-    .await
+    .await;
+    let _ = h.emit("journal", ());
+    r
+}
+
+#[tauri::command]
+pub fn mcp_info(st: tauri::State<State>) -> Value {
+    let port = st.settings.read().unwrap().mcp.port;
+    let url = format!("http://127.0.0.1:{port}/mcp");
+    let token = crate::mcp::token();
+    json!({
+        "url": url, "token": token, "status": crate::mcp::STATUS.lock().unwrap().clone(),
+        "command": format!("claude mcp add --transport http --scope user devres {url} --header \"Authorization: Bearer {token}\""),
+    })
+}
+
+#[tauri::command]
+pub fn mcp_regen_token() -> String {
+    crate::mcp::regen_token()
 }
 
 #[tauri::command]
 pub fn app_version(app: AppHandle) -> String {
     app.package_info().version.to_string()
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn protects_system_paths() {
-        use std::path::Path;
-        assert!(super::protected(Path::new("C:\\")));
-        assert!(super::protected(Path::new("C:\\Users")));
-        assert!(super::protected(Path::new("C:\\Windows\\Temp\\x")));
-        assert!(super::protected(Path::new("D:\\vm\\disk.vhdx")));
-        assert!(!super::protected(Path::new("C:\\Users\\me\\Downloads\\big.iso")));
-    }
 }

@@ -41,10 +41,43 @@ pub struct Ai {
     pub ollama_url: String,
     /// strict = only names and aggregated numbers; args = masked command lines too
     pub masking: String,
+    /// what runs without asking: ask (nothing) | safe (actions that come back on their own) | all (all but sensitive ones)
+    pub autonomy: String,
+    /// sensitive categories that always ask, whatever the autonomy: wsl_stop, docker_volume, duplicates
+    pub confirm: HashMap<String, bool>,
 }
 impl Default for Ai {
     fn default() -> Self {
-        Self { provider: "claude".into(), model: String::new(), ollama_url: "http://localhost:11434".into(), masking: "strict".into() }
+        Self {
+            provider: "claude".into(),
+            model: String::new(),
+            ollama_url: "http://localhost:11434".into(),
+            masking: "strict".into(),
+            autonomy: "ask".into(),
+            confirm: HashMap::new(),
+        }
+    }
+}
+impl Ai {
+    /// Sensitive categories ask by default: turning one off is an explicit choice.
+    pub fn always_confirm(&self, category: &str) -> bool {
+        self.confirm.get(category).copied().unwrap_or(true)
+    }
+}
+
+/// Local MCP server (HTTP on 127.0.0.1) for coding agents such as Claude Code.
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct Mcp {
+    pub enabled: bool,
+    pub port: u16,
+    /// off = read-only tools only
+    pub actions: bool,
+}
+impl Default for Mcp {
+    fn default() -> Self {
+        // below the Linux ephemeral range: WSL mirrored networking reserves those ports on Windows too
+        Self { enabled: false, port: 28417, actions: true }
     }
 }
 
@@ -68,6 +101,7 @@ pub struct Settings {
     pub alerts: Alerts,
     pub retention_days: u32,
     pub ai: Ai,
+    pub mcp: Mcp,
     /// cleanup suggestions the user chose to never see again (candidate ids)
     pub ignored: Vec<String>,
 }
@@ -89,6 +123,7 @@ impl Default for Settings {
             alerts: Alerts::default(),
             retention_days: 90,
             ai: Ai::default(),
+            mcp: Mcp::default(),
             ignored: Vec::new(),
         }
     }

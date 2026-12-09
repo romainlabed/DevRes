@@ -27,6 +27,10 @@ pub struct State {
     pub docker_df: RwLock<HashMap<String, (i64, Value)>>,
     pub visible: AtomicBool,
     pub scanning: Mutex<HashSet<String>>,
+    /// actions DevRes found and an agent may name by id (tools.rs)
+    pub offers: Mutex<HashMap<String, Value>>,
+    /// assistant panel conversation (ai.rs)
+    pub chat: Mutex<crate::ai::Chat>,
     alerted: Mutex<HashMap<String, i64>>,
     wake: (Mutex<bool>, Condvar),
 }
@@ -47,6 +51,8 @@ impl State {
             docker_df: RwLock::new(HashMap::new()),
             visible: AtomicBool::new(true),
             scanning: Mutex::new(HashSet::new()),
+            offers: Mutex::new(HashMap::new()),
+            chat: Mutex::new(crate::ai::Chat::default()),
             alerted: Mutex::new(HashMap::new()),
             wake: (Mutex::new(false), Condvar::new()),
         }
