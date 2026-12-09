@@ -19,6 +19,8 @@ L'app est une WebView2 : on l'ouvre avec un port de debug et un script Node pilo
    - PNG dans `%TEMP%\devres-shots`, lisibles depuis WSL dans `/mnt/c/Users/romai/AppData/Local/Temp/devres-shots/`.
 3. Lire chaque PNG et chercher : débordements horizontaux, lignes qui passent à la ligne, jauges absentes, textes non traduits, contraste du mode clair.
 4. Parcours interactif (clic, scroll, modale) : même principe, un `.mjs` qui fait `Runtime.evaluate` (ex. `document.querySelectorAll('.sidebar .nav')[i].click()`, `document.querySelector('.main').scrollTo(0, y)`) puis `Page.captureScreenshot`. Ne jamais cliquer « Confirmer » dans une modale : les actions sont réelles (suppression Docker, kill…).
+5. Glisser à la souris (ex. zoom du graphique mémoire) : `Input.dispatchMouseEvent` avec `mousePressed`, plusieurs `mouseMoved` (`buttons: 1`) puis `mouseReleased`, aux coordonnées lues par `getBoundingClientRect()` de `.recharts-surface`. Lancer l'app à la main (variables de `dev-shots.ps1`, `Start-Process`, `Start-Sleep 12`), puis `node` sur le script : un `.mjs` du scratchpad WSL se lance depuis PowerShell via son chemin `\\wsl.localhost\Ubuntu\...`.
+6. Depuis un worktree, lancer le `dev-shots.ps1` **du worktree** (il prend l'exe de debug à côté de lui) et toujours avec `-ExecutionPolicy Bypass`.
 
 ## Panneau IA (bouton flottant en bas à droite)
 
