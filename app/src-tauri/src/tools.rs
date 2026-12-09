@@ -24,7 +24,7 @@ pub fn level(a: &Value) -> (&'static str, Option<&'static str>) {
         ("drop_caches" | "clean" | "fstrim", _) => ("safe", None),
         ("docker", "build_cache" | "image") => ("safe", None),
         ("docker", "volume") => ("sensitive", Some("docker_volume")),
-        ("docker", _) | ("systemctl", _) => ("risky", None),
+        ("docker", _) | ("systemctl", _) | ("win_kill", _) | ("kill", _) => ("risky", None),
         ("sparse" | "compact", _) => ("sensitive", Some("wsl_stop")),
         ("trash", _) if a["duplicate"] == true => ("sensitive", Some("duplicates")),
         ("trash", _) => ("safe", None),
@@ -49,6 +49,9 @@ pub enum McpPolicy {
     Forbid(&'static str),
 }
 pub fn mcp_policy(cfg: &Ai, a: &Value) -> McpPolicy {
+    if matches!(a["type"].as_str(), Some("win_kill" | "kill")) {
+        return McpPolicy::Elicit; // the calling coding session may be one of these processes (VS Code, a terminal)
+    }
     match level(a) {
         (_, Some("wsl_stop")) => McpPolicy::Forbid("stops WSL: only from the DevRes window"),
         (_, Some("unknown")) => McpPolicy::Forbid("unknown action"),
@@ -193,6 +196,55 @@ pub fn find_dev_caches(st: &State, min_idle_days: i64, distro: Option<&str>) -> 
     let strict = st.settings.read().unwrap().ai.masking != "args";
     let items = register(st, items);
     json!({ "min_idle_days": min_idle_days, "distros": distros, "errors": errors, "items": items.iter().map(|o| for_model(o, strict)).collect::<Vec<_>>() })
+}
+
+/// Running programs an agent may stop: Windows apps, WSL processes and running containers above `min_mb`,
+/// biggest first, with their idle time when DevRes has watched them. System and DevRes processes are left out.
+pub fn list_processes(st: &State, min_mb: u64) -> Value {
+    let snap = st.last.read().unwrap().clone();
+    let min = min_mb.max(1) << 20;
+    let mut items = Vec::new();
+    {
+        let db = st.db.lock().unwrap();
+        for g in snap["windows"]["groups"].as_array().into_iter().flatten() {
+            let name = g["name"].as_str().unwrap_or("");
+            let mem = g["mem"].as_u64().unwrap_or(0);
+            if mem >= min && !crate::winsys::protected_name(name) {
+                items.push(candidates::item("win_app", "ram", name.into(), format!("{} process(es) · Windows", g["count"]), mem,
+                    history::idle_secs(&db, "winapp", &name.to_lowercase()), json!({ "type": "win_kill", "name": name })));
+            }
+        }
+        for d in snap["wsl"]["per_distro"].as_array().into_iter().flatten() {
+            let dn = d["name"].as_str().unwrap_or("");
+            for g in d["groups"].as_array().into_iter().flatten() {
+                let fam = g["name"].as_str().unwrap_or("");
+                if fam == "WSL (système)" || fam == "DevRes" || fam == "Système (systemd)" {
+                    continue;
+                }
+                let idle = history::idle_secs(&db, "group", &format!("{dn}/{fam}"));
+                for p in g["procs"].as_array().into_iter().flatten().filter(|p| p["rss"].as_u64().unwrap_or(0) >= min) {
+                    let pid = p["pid"].as_i64().unwrap_or(0);
+                    items.push(candidates::item("wsl_proc", "ram", format!("{} ({pid})", p["name"].as_str().unwrap_or("")), format!("{fam} · {dn}"),
+                        p["rss"].as_u64().unwrap_or(0), idle, json!({ "type": "kill", "distro": dn, "pid": pid })));
+                }
+            }
+        }
+        for e in snap["docker"]["engines"].as_array().into_iter().flatten() {
+            for c in e["containers"].as_array().into_iter().flatten().filter(|c| c["state"] == "running" && c["mem"].as_u64().unwrap_or(0) >= min) {
+                let id = c["id"].as_str().unwrap_or("");
+                items.push(candidates::item("container", "ram", c["name"].as_str().unwrap_or("").into(), e["label"].as_str().unwrap_or("").into(),
+                    c["mem"].as_u64().unwrap_or(0), history::idle_secs(&db, "container", id),
+                    json!({ "type": "docker", "engine": e["id"], "kind": "container", "id": id, "op": "stop" })));
+            }
+        }
+    }
+    items.sort_by_key(|c| std::cmp::Reverse(c["gain"].as_u64().unwrap_or(0)));
+    let strict = st.settings.read().unwrap().ai.masking != "args";
+    let items = register(st, items);
+    json!({
+        "note": "stopping a program loses its unsaved work; idle_days is null when DevRes has not watched it long enough",
+        "items": items.iter().take(80).map(|o| for_model(o, strict)).collect::<Vec<_>>(),
+    })
 }
 
 // ---------- duplicates ----------
@@ -348,6 +400,14 @@ pub fn systemctl(st: &State, distro: &str, unit: &str, action: &str) -> R<String
     Ok(v["output"].as_str().unwrap_or("").to_string())
 }
 
+pub fn kill_windows(st: &State, name: &str, pid: Option<u32>) -> R<u32> {
+    crate::winsys::kill(&mut st.sys.lock().unwrap(), name, pid)
+}
+
+pub fn kill_wsl(st: &State, distro: &str, pid: i64, force: bool) -> R<()> {
+    st.pool.call(distro, json!({ "cmd": "kill", "pid": pid, "force": force })).map(|_| ())
+}
+
 pub fn clean_path(st: &State, distro: &str, path: &str) -> R<u64> {
     let v = st.pool.call(distro, json!({ "cmd": "clean", "path": path }))?;
     // drop it from the cached cache list
@@ -392,6 +452,8 @@ pub fn exec(st: &State, a: &Value) -> R<Option<u64>> {
         "compact" => compact(st, &s("path")).map(|v| Some(v["before"].as_u64().unwrap_or(0).saturating_sub(v["after"].as_u64().unwrap_or(0)))),
         "clean" => clean_path(st, &s("distro"), &s("path")).map(Some),
         "trash" => trash_path(&s("path")).map(|_| None),
+        "win_kill" => kill_windows(st, &s("name"), None).map(|_| None),
+        "kill" => kill_wsl(st, &s("distro"), a["pid"].as_i64().unwrap_or(0), false).map(|_| None),
         t => Err(format!("unknown action {t}")),
     }
 }
@@ -446,6 +508,10 @@ mod tests {
         assert!(matches!(mcp_policy(&c, &json!({ "type": "compact" })), McpPolicy::Forbid(_)));
         assert!(matches!(mcp_policy(&cfg("ask"), &volume), McpPolicy::Elicit));
         assert!(matches!(mcp_policy(&cfg("ask"), &stop), McpPolicy::Allow));
+        let kill = json!({ "type": "win_kill", "name": "chrome" });
+        assert!(needs_confirm(&cfg("safe"), &kill));
+        assert!(!needs_confirm(&cfg("all"), &kill));
+        assert!(matches!(mcp_policy(&cfg("all"), &kill), McpPolicy::Elicit));
     }
 
     #[test]

@@ -54,8 +54,8 @@ pub fn save_settings(app: AppHandle, st: tauri::State<State>, new: Settings) -> 
 }
 
 #[tauri::command]
-pub fn history(st: tauri::State<State>, secs: i64) -> R<Vec<Value>> {
-    history::samples(&st.db.lock().unwrap(), secs).map_err(|e| e.to_string())
+pub fn history(st: tauri::State<State>, secs: i64, to: Option<i64>) -> R<Vec<Value>> {
+    history::samples(&st.db.lock().unwrap(), secs, to).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -137,9 +137,15 @@ pub async fn systemctl(app: AppHandle, distro: String, unit: String, action: Str
     blocking(app, move |st| tools::systemctl(st, &distro, &unit, &action)).await
 }
 
+/// Windows app (all its processes) or one of its processes; system processes are refused in winsys::kill.
+#[tauri::command]
+pub async fn kill_windows(app: AppHandle, name: String, pid: Option<u32>) -> R<u32> {
+    blocking(app, move |st| tools::kill_windows(st, &name, pid)).await
+}
+
 #[tauri::command]
 pub async fn kill_process(app: AppHandle, distro: String, pid: i64, force: bool) -> R<()> {
-    blocking(app, move |st| st.pool.call(&distro, json!({ "cmd": "kill", "pid": pid, "force": force })).map(|_| ())).await
+    blocking(app, move |st| tools::kill_wsl(st, &distro, pid, force)).await
 }
 
 #[tauri::command]

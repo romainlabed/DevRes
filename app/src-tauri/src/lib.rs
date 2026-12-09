@@ -122,6 +122,7 @@ pub fn run() {
             commands::compact_vhdx,
             commands::systemctl,
             commands::kill_process,
+            commands::kill_windows,
             commands::clean_path,
             commands::docker_action,
             commands::docker_refresh_df,

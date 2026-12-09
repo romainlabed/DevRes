@@ -237,7 +237,7 @@ fn tool_list(actions: bool) -> Vec<Value> {
     if actions {
         out.push(json!({
             "name": "execute_actions",
-            "description": "Runs DevRes suggestions by id (ids from list_cleanups, find_dev_caches or find_duplicates). Caches and unused \
+            "description": "Runs DevRes suggestions by id (ids from list_cleanups, list_processes, find_dev_caches or find_duplicates). Caches and unused \
                 Docker images are freed right away; deleting a Docker volume or a duplicate file asks the user first; stopping or compacting \
                 WSL is refused here. Returns what was freed.",
             "inputSchema": { "type": "object", "required": ["ids"], "additionalProperties": false,
@@ -256,6 +256,7 @@ fn call_read_tool(st: &State, name: &str, a: &Value) -> Value {
     let r = match name {
         "overview" => Ok(tools::overview(st)),
         "list_cleanups" => Ok(tools::list_cleanups(st)),
+        "list_processes" => Ok(tools::list_processes(st, a["min_mb"].as_u64().unwrap_or(150))),
         "find_dev_caches" => Ok(tools::find_dev_caches(st, a["min_idle_days"].as_i64().unwrap_or(30), a["distro"].as_str())),
         "find_duplicates" => tools::find_duplicates(st, a["folder"].as_str(), a["min_mb"].as_u64().unwrap_or(10)),
         n => Err(format!("unknown tool {n}")),

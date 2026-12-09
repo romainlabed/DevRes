@@ -47,15 +47,18 @@ pub fn add_sample(c: &Connection, s: &Sample) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Averaged samples over the last `secs`, at most ~300 points.
-pub fn samples(c: &Connection, secs: i64) -> rusqlite::Result<Vec<Value>> {
-    let from = now() - secs;
+/// Memory samples are kept this long (one every 5 s): the charts go up to 7 days.
+pub const SAMPLE_DAYS: i64 = 7;
+
+/// Averaged samples over the `secs` before `to` (default now), at most ~300 points.
+pub fn samples(c: &Connection, secs: i64, to: Option<i64>) -> rusqlite::Result<Vec<Value>> {
+    let to = to.unwrap_or_else(now);
     let bucket = (secs / 300).max(1);
     let mut st = c.prepare(
-        "SELECT (ts/?2)*?2 b, AVG(win_used), AVG(win_total), AVG(standby), AVG(compressed), AVG(wsl_real), AVG(wsl_cache), AVG(docker_mem)
-         FROM samples WHERE ts >= ?1 GROUP BY b ORDER BY b",
+        "SELECT (ts/?3)*?3 b, AVG(win_used), AVG(win_total), AVG(standby), AVG(compressed), AVG(wsl_real), AVG(wsl_cache), AVG(docker_mem)
+         FROM samples WHERE ts >= ?1 AND ts <= ?2 GROUP BY b ORDER BY b",
     )?;
-    let rows = st.query_map(params![from, bucket], |r| {
+    let rows = st.query_map(params![to - secs, to, bucket], |r| {
         Ok(json!({
             "ts": r.get::<_, i64>(0)?, "win_used": r.get::<_, f64>(1)?, "win_total": r.get::<_, f64>(2)?,
             "standby": r.get::<_, f64>(3)?, "compressed": r.get::<_, f64>(4)?,
@@ -155,7 +158,7 @@ pub fn ai_usage(c: &Connection, secs: i64) -> rusqlite::Result<Vec<Value>> {
 
 pub fn prune(c: &Connection, retention_days: u32) -> rusqlite::Result<()> {
     let cutoff = now() - retention_days as i64 * 86400;
-    c.execute("DELETE FROM samples WHERE ts < ?1", params![cutoff])?;
+    c.execute("DELETE FROM samples WHERE ts < ?1", params![cutoff.max(now() - SAMPLE_DAYS * 86400)])?;
     c.execute("DELETE FROM activity WHERE last_seen < ?1", params![cutoff])?;
     Ok(())
 }
@@ -173,6 +176,24 @@ mod tests {
         assert!(idle_secs(&c, "svc", "a").unwrap() >= 1000);
         touch(&c, "svc", "a", "a", 20.0, 1.0, false).unwrap();
         assert!(idle_secs(&c, "svc", "a").unwrap() < 5);
+        drop(c);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn samples_window_and_prune() {
+        let dir = std::env::temp_dir().join(format!("devres-smp-{}", std::process::id()));
+        let c = open(&dir).unwrap();
+        let s = Sample { win_used: 1, win_total: 2, standby: 0, compressed: 0, wsl_real: 0, wsl_cache: 0, docker_mem: 0 };
+        for age in [8 * 86400, 5400, 600] {
+            add_sample(&c, &s).unwrap();
+            c.execute("UPDATE samples SET ts = ts - ?1 WHERE ts > ?2", params![age, now() - 60]).unwrap();
+        }
+        assert_eq!(samples(&c, 3600, None).unwrap().len(), 1);
+        assert_eq!(samples(&c, 3600, Some(now() - 3600)).unwrap().len(), 1); // the 1.5 h old one
+        prune(&c, 90).unwrap();
+        let n: i64 = c.query_row("SELECT COUNT(*) FROM samples", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 2);
         drop(c);
         std::fs::remove_dir_all(dir).ok();
     }

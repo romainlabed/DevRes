@@ -59,6 +59,20 @@ pub fn compute(st: &State) -> Value {
         }
     }
 
+    // Windows apps idle for > 1 day (system processes never offered)
+    for g in snap["windows"]["groups"].as_array().into_iter().flatten() {
+        let n = g["name"].as_str().unwrap_or("");
+        let mem = g["mem"].as_u64().unwrap_or(0);
+        if mem < 300 << 20 || crate::winsys::protected_name(n) {
+            continue;
+        }
+        if let Some(idle) = history::idle_secs(&db, "winapp", &n.to_lowercase()) {
+            if idle > DAY && observed > DAY {
+                out.push(item("win_app", "ram", n.into(), "Windows".into(), mem, Some(idle), json!({ "type": "win_kill", "name": n })));
+            }
+        }
+    }
+
     // Docker
     let engines = st.engines.read().unwrap().clone();
     let dfs = st.docker_df.read().unwrap().clone();

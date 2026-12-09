@@ -92,7 +92,10 @@ pub fn payload(st: &State, cfg: &Ai) -> Value {
     }).collect();
     json!({
         "windows_ram": { "total_gb": gb(&w["total"]), "used_gb": gb(&w["used"]), "standby_gb": gb(&w["standby"]), "compressed_gb": gb(&w["compressed"]), "vmmem_wsl_gb": gb(&w["vmmem"]) },
-        "windows_top_apps": snap["windows"]["groups"].as_array().into_iter().flatten().take(10).map(|g| json!({ "name": g["name"], "gb": gb(&g["mem"]) })).collect::<Vec<_>>(),
+        // every app above 100 MB: the model can tell background bloat (updaters, launchers) from what the user works with
+        "windows_apps": snap["windows"]["groups"].as_array().into_iter().flatten().filter(|g| g["mem"].as_u64().unwrap_or(0) >= 100 << 20).take(40).map(|g| json!({
+            "name": g["name"], "processes": g["count"], "gb": gb(&g["mem"]), "cpu_pct": g["cpu"], "system": crate::winsys::protected_name(g["name"].as_str().unwrap_or("")),
+        })).collect::<Vec<_>>(),
         "wsl_vm": { "total_gb": gb(&vm["total"]), "programs_gb": gb(&vm["real"]), "cache_gb": gb(&vm["cache"]), "swap_used_gb": gb(&vm["swap_used"]) },
         "distros": distros,
         "containers": containers,
@@ -132,6 +135,10 @@ pub fn tool_defs() -> Vec<(&'static str, &'static str, Value)> {
     vec![
         ("overview", "Current RAM (Windows, WSL VM, distros, Docker containers) and disk (volumes, WSL/Docker virtual disks) usage. Start here.", empty.clone()),
         ("list_cleanups", "Everything DevRes found that can be freed now: WSL cache, idle services and containers, unused Docker images/volumes/build cache, bloated virtual disks, old dev caches. Each item has an id to use in propose_plan.", empty),
+        ("list_processes", "Running programs that use RAM and can be stopped: Windows apps (all processes of the app), WSL processes and running Docker containers, biggest first, with idle_days when known. System processes are never listed. Each item has an id to use in propose_plan; stopping loses unsaved work.", json!({
+            "type": "object", "additionalProperties": false,
+            "properties": { "min_mb": { "type": "integer", "description": "smallest memory considered, default 150" } }
+        })),
         ("find_dev_caches", "Rescans package and build caches (node_modules, target/, .venv, npm, cargo, pip, gradle, maven, nuget…) in WSL distros and on Windows, keeping those untouched for at least min_idle_days. Slower: a few seconds to a minute.", json!({
             "type": "object", "additionalProperties": false,
             "properties": {
@@ -146,7 +153,7 @@ pub fn tool_defs() -> Vec<(&'static str, &'static str, Value)> {
                 "min_mb": { "type": "integer", "description": "smallest file size considered, default 10" }
             }
         })),
-        ("propose_plan", "Shows the user a plan of actions. Only ids returned by list_cleanups, find_dev_caches or find_duplicates are accepted. Call it once per answer, at the end.", json!({
+        ("propose_plan", "Shows the user a plan of actions. Only ids returned by list_cleanups, list_processes, find_dev_caches or find_duplicates are accepted. Call it once per answer, at the end.", json!({
             "type": "object", "additionalProperties": false, "required": ["summary", "items"],
             "properties": {
                 "summary": { "type": "string", "description": "one or two sentences: what the plan frees and why" },
@@ -169,7 +176,9 @@ fn system_prompt(lang: &str, autonomy: &str) -> String {
     format!(
         "You are the DevRes assistant, on a Windows developer PC running WSL2 and Docker. You find what wastes RAM and disk and \
          propose a plan to free it. Look before you speak: call overview and list_cleanups first, and find_dev_caches or find_duplicates when \
-         the user asks about caches, old projects or duplicate files. Explain what really uses memory (programs vs reclaimable cache). \
+         the user asks about caches, old projects or duplicate files, and list_processes when RAM is short or the user asks what runs. \
+         Explain what really uses memory (programs vs reclaimable cache); point out Windows apps that look useless in the background \
+         (updaters, launchers, tray helpers) and say what stopping each one costs. \
          When you recommend actions, end with exactly one propose_plan call, biggest safe gain first, using only ids from the tools; never invent \
          an id, a path or a command. Never propose deleting a Docker volume or a duplicate without saying what is lost. {rights} \
          Messages starting with [DevRes] report what happened to your last plan. Be brief: short paragraphs, no tables. Write in {l}."
@@ -181,6 +190,7 @@ fn run_tool(st: &State, name: &str, input: &Value) -> (Value, Option<Value>) {
     let r = match name {
         "overview" => Ok(tools::overview(st)),
         "list_cleanups" => Ok(tools::list_cleanups(st)),
+        "list_processes" => Ok(tools::list_processes(st, input["min_mb"].as_u64().unwrap_or(150))),
         "find_dev_caches" => Ok(tools::find_dev_caches(st, input["min_idle_days"].as_i64().unwrap_or(30), input["distro"].as_str())),
         "find_duplicates" => tools::find_duplicates(st, input["folder"].as_str(), input["min_mb"].as_u64().unwrap_or(10)),
         "propose_plan" => {

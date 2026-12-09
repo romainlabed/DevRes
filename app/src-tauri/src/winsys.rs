@@ -108,6 +108,10 @@ pub struct ProcGroup {
     pub count: u32,
     pub mem: u64,
     pub cpu: f32,
+    /// CPU seconds used by the group's live processes since they started (activity tracking).
+    pub cpu_total: f64,
+    /// system process DevRes refuses to kill (see PROTECTED)
+    pub protected: bool,
     pub procs: Vec<WinProc>,
 }
 
@@ -123,10 +127,11 @@ pub fn process_groups(sys: &mut sysinfo::System) -> Vec<ProcGroup> {
     for (pid, p) in sys.processes() {
         let name = p.name().to_string_lossy().trim_end_matches(".exe").to_string();
         let cpu = p.cpu_usage() / cores;
-        let g = m.entry(name.to_lowercase()).or_insert(ProcGroup { name, count: 0, mem: 0, cpu: 0.0, procs: vec![] });
+        let g = m.entry(name.to_lowercase()).or_insert(ProcGroup { protected: protected_name(&name), name, count: 0, mem: 0, cpu: 0.0, cpu_total: 0.0, procs: vec![] });
         g.count += 1;
         g.mem += p.memory();
         g.cpu += cpu;
+        g.cpu_total += p.accumulated_cpu_time() as f64 / 1000.0;
         g.procs.push(WinProc { pid: pid.as_u32(), mem: p.memory(), cpu, secs: p.run_time() });
     }
     let mut v: Vec<ProcGroup> = m.into_values().filter(|g| g.mem > 0).collect();
@@ -135,6 +140,72 @@ pub fn process_groups(sys: &mut sysinfo::System) -> Vec<ProcGroup> {
     }
     v.sort_by_key(|g| std::cmp::Reverse(g.mem));
     v
+}
+
+/// Windows processes never killed from DevRes: the session, the shell, WSL and Docker's VM would go down with them.
+const PROTECTED: &[&str] = &[
+    "system", "idle", "system idle process", "registry", "secure system", "memory compression", "smss", "csrss", "wininit", "winlogon",
+    "services", "lsass", "lsaiso", "svchost", "dwm", "explorer", "fontdrvhost", "sihost", "ctfmon", "taskhostw", "spoolsv", "audiodg",
+    "searchhost", "startmenuexperiencehost", "shellexperiencehost", "runtimebroker", "textinputhost", "conhost", "msmpeng", "nissrv",
+    "securityhealthservice", "wudfhost", "dllhost", "wmiprvse", "vmmem", "vmmemwsl", "vmcompute", "vmwp", "wslservice", "wslhost",
+    "wsl", "wslrelay", "com.docker.backend", "devres",
+];
+
+pub fn protected_name(name: &str) -> bool {
+    let n = name.trim_end_matches(".exe").to_lowercase();
+    PROTECTED.contains(&n.as_str())
+}
+
+/// Kills every process of the app `name` (grouped like process_groups), or only `pid` in it.
+/// Refuses protected names and DevRes's own process tree (its WebView2 children). Returns how many were killed.
+pub fn kill(sys: &mut sysinfo::System, name: &str, pid: Option<u32>) -> Result<u32, String> {
+    if protected_name(name) {
+        return Err(format!("{name}: system process, protected"));
+    }
+    sys.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing());
+    let me = sysinfo::Pid::from_u32(std::process::id());
+    let ours = |mut p: sysinfo::Pid| {
+        for _ in 0..64 {
+            if p == me {
+                return true;
+            }
+            match sys.process(p).and_then(|x| x.parent()) {
+                Some(q) if q != p => p = q,
+                _ => return false,
+            }
+        }
+        false
+    };
+    let key = name.trim_end_matches(".exe").to_lowercase();
+    let targets: Vec<_> = sys
+        .processes()
+        .iter()
+        .filter(|(p, x)| x.name().to_string_lossy().trim_end_matches(".exe").to_lowercase() == key && pid.is_none_or(|w| p.as_u32() == w))
+        .map(|(p, _)| *p)
+        .collect();
+    if targets.is_empty() {
+        return Err(format!("{name}: no such process (already closed?)"));
+    }
+    if targets.iter().any(|p| ours(*p)) {
+        return Err(format!("{name}: part of DevRes, protected"));
+    }
+    let killed = targets.iter().filter(|p| sys.process(**p).is_some_and(|x| x.kill())).count() as u32;
+    if killed == 0 {
+        return Err(format!("{name}: access denied (process run as administrator or by another user)"));
+    }
+    Ok(killed)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn system_processes_are_protected() {
+        assert!(super::protected_name("svchost.exe"));
+        assert!(super::protected_name("Explorer"));
+        assert!(super::protected_name("vmmemWSL"));
+        assert!(!super::protected_name("chrome"));
+        assert!(super::kill(&mut sysinfo::System::new(), "csrss", None).is_err());
+    }
 }
 
 #[derive(Serialize, Clone)]

@@ -255,7 +255,8 @@ pub fn refresh_docker_df(st: &State) {
 
 // ---------- history + activity ----------
 
-fn record(st: &State, snap: &Value) {
+/// Memory sample every call; per-entity activity only when `activity` (every 30 s, it writes one row per app).
+fn record(st: &State, snap: &Value, activity: bool) {
     let db = st.db.lock().unwrap();
     let w = &snap["windows"]["mem"];
     let vm = &snap["wsl"]["vm"];
@@ -263,7 +264,7 @@ fn record(st: &State, snap: &Value) {
     for e in snap["docker"]["engines"].as_array().into_iter().flatten() {
         for c in e["containers"].as_array().into_iter().flatten() {
             docker_mem += c["mem"].as_u64().unwrap_or(0);
-            if c["state"] == "running" {
+            if activity && c["state"] == "running" {
                 let _ = history::touch(&db, "container", c["id"].as_str().unwrap_or(""), c["name"].as_str().unwrap_or(""),
                     c["cpu_ns"].as_f64().unwrap_or(0.0) / 1e9, 2.0, false);
             }
@@ -278,6 +279,13 @@ fn record(st: &State, snap: &Value) {
         wsl_cache: vm["cache"].as_u64().unwrap_or(0),
         docker_mem,
     });
+    if !activity {
+        return;
+    }
+    for g in snap["windows"]["groups"].as_array().into_iter().flatten() {
+        let n = g["name"].as_str().unwrap_or("");
+        let _ = history::touch(&db, "winapp", &n.to_lowercase(), n, g["cpu_total"].as_f64().unwrap_or(0.0), 2.0, false);
+    }
     for d in snap["wsl"]["distros"].as_array().into_iter().flatten() {
         let name = d["name"].as_str().unwrap_or("");
         let _ = history::touch(&db, "distro", name, name, 0.0, 0.0, d["running"] == true);
@@ -373,6 +381,7 @@ pub fn run(app: AppHandle) {
         let st = app.state::<State>();
         let mut tick: u64 = 0;
         let mut last_record = Instant::now() - Duration::from_secs(3600);
+        let mut last_sample = Instant::now() - Duration::from_secs(3600);
         let mut last_df = Instant::now() - Duration::from_secs(3600);
         let mut last_maint = Instant::now() - Duration::from_secs(3600);
         loop {
@@ -386,8 +395,12 @@ pub fn run(app: AppHandle) {
             let snap = collect(&st, tick);
             *st.last.write().unwrap() = snap.clone();
             let _ = app.emit("snapshot", &snap);
-            if last_record.elapsed() >= Duration::from_secs(30) {
-                record(&st, &snap);
+            let activity = last_record.elapsed() >= Duration::from_secs(30);
+            if activity || last_sample.elapsed() >= Duration::from_secs(5) {
+                record(&st, &snap, activity);
+                last_sample = Instant::now();
+            }
+            if activity {
                 alerts(&app, &st, &snap);
                 last_record = Instant::now();
             }
