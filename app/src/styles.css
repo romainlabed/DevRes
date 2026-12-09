@@ -30,6 +30,8 @@
   --s1: #257de0;
   --s2: #f47230;
   --s3: #00b894;
+  --s4: #d99800;
+  --s5: #c2459a;
   --s-free: #e3e5ee;
   --grid: #e7e8ee;
 
@@ -71,6 +73,8 @@
   --s1: #338ced;
   --s2: #e76624;
   --s3: #00a888;
+  --s4: #e3ad2b;
+  --s5: #d462ad;
   --s-free: #2a2c38;
   --grid: #262833;
 
@@ -180,6 +184,7 @@ input[type="checkbox"]:not(.switch > input):indeterminate::after { left: 4px; to
   padding: 18px; min-width: 0;
 }
 .card.flush { padding: 0; overflow: hidden; }
+.card.chart-fill { display: flex; flex-direction: column; }
 .card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
 .card.flush .card-head { padding: 16px 18px 0; }
 .card-head h2 { font-size: 14.5px; font-weight: 650; margin: 0; letter-spacing: -0.01em; }
@@ -236,7 +241,7 @@ input[type="checkbox"]:not(.switch > input):indeterminate::after { left: 4px; to
 .legend span { display: inline-flex; align-items: center; gap: 7px; }
 .legend b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .sw { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
-.sw.s1 { background: var(--s1); } .sw.s2 { background: var(--s2); } .sw.s3 { background: var(--s3); } .sw.free { background: var(--s-free); border: 1px solid var(--border-strong); }
+.sw.s1 { background: var(--s1); } .sw.s2 { background: var(--s2); } .sw.s3 { background: var(--s3); } .sw.s4 { background: var(--s4); } .sw.s5 { background: var(--s5); } .sw.free { background: var(--s-free); border: 1px solid var(--border-strong); }
 
 /* ---------- buttons & inputs ---------- */
 .btn {
@@ -348,13 +353,6 @@ textarea.input { height: auto; padding: 10px; font-family: var(--mono); font-siz
 @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 pre.json { margin: 0; max-height: 360px; overflow: auto; background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px; font-family: var(--mono); font-size: 11.5px; color: var(--text-2); user-select: text; }
 
-/* ---------- treemap ---------- */
-.crumbs { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; font-size: 12.5px; color: var(--text-2); margin-bottom: 10px; }
-.crumbs button:not(.btn) { border: 0; background: transparent; cursor: pointer; color: var(--accent-text); padding: 2px 4px; border-radius: 5px; font-weight: 550; }
-.crumbs button:not(.btn):hover { background: var(--accent-soft); }
-.tm-cell { cursor: pointer; transition: opacity .12s; }
-.tm-cell:hover { opacity: 0.82; }
-
 /* ---------- tooltip (charts) ---------- */
 .tip { background: var(--surface); border: 1px solid var(--border-strong); border-radius: 10px; padding: 9px 12px; box-shadow: var(--shadow-lg); font-size: 12.5px; min-width: 160px; }
 .tip .t { color: var(--text-3); margin-bottom: 6px; font-size: 11.5px; }
@@ -410,6 +408,8 @@ pre.json { margin: 0; max-height: 360px; overflow: auto; background: var(--surfa
 .chip .sw { border-radius: 50%; }
 .chip.off { opacity: .55; text-decoration: line-through; filter: grayscale(1); }
 .chip.off:hover { opacity: .85; }
+.chip.on { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
+.chip.dim { opacity: .6; }
 .fmap .tip .r b { margin-left: 0; }
 .fmap-total small { font-size: 12px; font-weight: 500; color: var(--text-3); margin: 0 6px; letter-spacing: 0; }
 

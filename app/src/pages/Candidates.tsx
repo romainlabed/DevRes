@@ -1,5 +1,5 @@
 import { ReactNode, useEffect, useMemo, useState } from "react";
-import { Box, BrushCleaning, Copy, ChevronRight, Clock, Cog, Database, EyeOff, FolderX, HardDrive, History, Image, Layers, MemoryStick, Scissors, ShieldAlert, ShieldCheck, Sparkles, Wrench } from "lucide-react";
+import { AppWindow, Box, BrushCleaning, Cpu, Copy, ChevronRight, Clock, Cog, Database, EyeOff, FolderX, HardDrive, History, Image, Layers, MemoryStick, Scissors, ShieldAlert, ShieldCheck, Sparkles, Wrench } from "lucide-react";
 import { Action, ago, bytes, call, Candidate, Cleanup, duration } from "../api";
 import { useSettings } from "../App";
 import { useT } from "../i18n";
@@ -18,6 +18,8 @@ export const KIND: Record<string, [string, ReactNode]> = {
   dev_cache: ["Cache de dev", <FolderX size={17} />],
   win_cache: ["Cache de dev Windows", <FolderX size={17} />],
   duplicate: ["Doublon", <Copy size={17} />],
+  win_app: ["App Windows inactive", <AppWindow size={17} />],
+  wsl_proc: ["Processus WSL", <Cpu size={17} />],
 };
 
 // age comes from the creation date, not from observed inactivity
@@ -36,6 +38,8 @@ export function useActionRunner() {
     : a.type === "compact" ? call("compact_vhdx", { path: a.path })
     : a.type === "trash" ? call("trash_path", { path: a.path })
     : a.type === "fstrim" ? call("fstrim", { distro: a.distro })
+    : a.type === "win_kill" ? call("kill_windows", { name: a.name })
+    : a.type === "kill" ? call("kill_process", { distro: a.distro, pid: a.pid, force: false })
     : call("clean_path", { distro: a.distro, path: a.path });
   const exec = (key: string, a: Action, label: string, onDone?: () => void) => {
     const mk = (title: string, body: string, danger = true, steps?: string[]) => ({ title, body, danger, steps });
@@ -81,6 +85,16 @@ export function useActionRunner() {
           confirm: mk(t("Envoyer {name} à la Corbeille ?", { name: a.path }), t("La place n'est rendue qu'une fois la Corbeille vidée.")),
           done: () => { onDone?.(); },
         });
+      case "win_kill":
+        return run(key, () => call<number>("kill_windows", { name: a.name }), {
+          confirm: mk(t("Fermer {name} ?", { name: a.name }), t("Tous les processus de l'application sont arrêtés immédiatement : le travail non enregistré est perdu.")),
+          done: (n) => { onDone?.(); return t("{n} processus arrêté(s)", { n }); },
+        });
+      case "kill":
+        return run(key, () => call("kill_process", { distro: a.distro, pid: a.pid, force: false }), {
+          confirm: mk(t("Tuer le processus {pid} ?", { pid: `${a.pid} (${label})` }), t("Le processus reçoit SIGTERM et peut perdre son travail non sauvegardé.")),
+          done: () => { onDone?.(); },
+        });
       case "fstrim":
         return run(key, () => call("fstrim", { distro: a.distro }), { done: () => { onDone?.(); } });
     }
@@ -92,6 +106,8 @@ export function useActionRunner() {
     : a.type === "sparse" ? t("Activer sparse")
     : a.type === "compact" ? t("Compacter")
     : a.type === "trash" ? t("Corbeille")
+    : a.type === "win_kill" ? t("Fermer")
+    : a.type === "kill" ? t("Tuer")
     : t("Nettoyer");
   return { exec, perform, busy, buttonLabel };
 }
@@ -101,7 +117,7 @@ type Risk = "safe" | "check" | "advanced";
 const RISK: Record<string, Risk> = {
   wsl_cache: "safe", build_cache: "safe", dev_cache: "safe", container: "safe",
   image: "check", volume: "check", container_stopped: "check",
-  vhdx: "advanced", service: "advanced",
+  vhdx: "advanced", service: "advanced", win_app: "advanced", wsl_proc: "advanced",
 };
 const riskOf = (c: Candidate): Risk => RISK[c.kind] ?? "check";
 
@@ -115,6 +131,7 @@ const WHY: Record<string, [string, string, string]> = {
   volume: ["Volume Docker qui n'est rattaché à aucun conteneur.", "Souvent un reste d'un ancien projet ou d'un docker compose down.", "Ses données (base de données, fichiers) sont perdues définitivement."],
   container_stopped: ["Conteneur arrêté qui garde sa couche de fichiers.", "Il est arrêté depuis longtemps.", "Les fichiers modifiés dans le conteneur sont perdus ; l'image reste."],
   vhdx: ["Disque virtuel WSL ou Docker qui ne rend pas la place libérée à Windows.", "Il occupe plus sur le disque Windows que ce qu'il contient.", "Rien : la distribution est arrêtée pendant l'opération."],
+  win_app: ["Application Windows ouverte, souvent en arrière-plan (lanceur, outil de mise à jour, icône de la barre des tâches).", "Elle garde sa RAM sans avoir utilisé le processeur depuis plus d'un jour.", "L'application se ferme ; le travail non enregistré est perdu. Elle peut se relancer au prochain démarrage."],
   service: ["Service systemd d'une distribution qui tourne en permanence.", "Il consomme de la RAM sans activité observée.", "Le service s'arrête jusqu'au prochain démarrage de la distribution."],
 };
 

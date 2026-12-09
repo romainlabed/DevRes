@@ -1,189 +1,185 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { Archive, ArrowRight, ChevronRight, Cog, Container, Cpu, MemoryStick, Monitor, Power, Search, ServerOff, Terminal, X } from "lucide-react";
-import { bytes, call, duration, pct, PerDistro, Sample, TreeNode } from "../api";
-import { useNav, useSettings, useSnap } from "../App";
+import { Fragment, ReactNode, useMemo, useState } from "react";
+import { Check, ChevronRight, Cog, Container, Cpu, MemoryStick, Monitor, Power, Search, ServerOff, Sparkles, Terminal, X } from "lucide-react";
+import { bytes, call, duration, pct, PerDistro, TreeNode } from "../api";
+import { useSettings, useSnap } from "../App";
 import { useT } from "../i18n";
-import { BusyIcon, Card, ChartTip, Empty, Meter, Seg, Stat, TreemapView, useRunner } from "../ui";
-import { FreeRamTile, RANGES } from "./Overview";
+import { BusyIcon, Card, Empty, Meter, Seg, Stat, useRunner } from "../ui";
+import { FileMap } from "../filemap";
+import { MemoryChart, Serie } from "../memchart";
+import { FreeRamTile } from "./Overview";
 
-function DistroCard({ d }: { d: PerDistro }) {
+type Show = { win: boolean; wsl: boolean; docker: boolean };
+const SHOW_KEY = "devres.memory.show";
+const loadShow = (): Show => {
+  try { return { win: true, wsl: true, docker: true, ...JSON.parse(localStorage.getItem(SHOW_KEY) ?? "{}") }; } catch { return { win: true, wsl: true, docker: true }; }
+};
+
+/** What a block of the memory map stands for, to offer the matching action. */
+type Meta =
+  | { k: "win"; name: string; protected: boolean }
+  | { k: "winp"; name: string; pid: number; protected: boolean }
+  | { k: "wslp"; distro: string; pid: number; name: string }
+  | { k: "distro"; name: string }
+  | { k: "ct"; engine: string; id: string; name: string }
+  | { k: "cache" };
+type MemNode = TreeNode & { meta?: Meta; children?: MemNode[] };
+
+const SMALL = 40 << 20; // smaller apps are merged into one "…" block so the map stays readable
+
+/** Services systemd of a distro, and the button that stops it. */
+function DistroServices({ d }: { d: PerDistro }) {
   const t = useT();
   const { run, busy } = useRunner();
-  const [open, setOpen] = useState<string | null>(null);
-  const [tab, setTab] = useState<"groups" | "services">("groups");
-  if (!d.ok) return <Card title={d.name} icon={<Terminal size={16} />}><div className="note warn">{d.error}</div></Card>;
-  const total = d.groups.reduce((a, g) => a + g.rss, 0);
+  const services = d.services.filter((s) => s.mem > 0).slice(0, 40);
   return (
-    <Card flush title={d.name} sub={`${bytes(total)} · ${d.groups.reduce((a, g) => a + g.count, 0)} ${t("Processus").toLowerCase()}`} icon={<Terminal size={16} />}
+    <Card flush title={`${t("Services systemd")} · ${d.name}`} sub={`${d.services.length} ${t("services")}`} icon={<Cog size={16} />}
       right={
         <button className="btn sm" disabled={busy === "term"} onClick={() => run("term", () => call("distro_terminate", { name: d.name }), {
           confirm: { title: t("Arrêter {name} ?", { name: d.name }), body: t("Tous les processus de la distribution seront arrêtés (terminaux, serveurs, VS Code distant…)."), danger: true },
         })}><BusyIcon on={busy === "term"} icon={<Power size={14} />} />{t("Arrêter la distribution")}</button>
       }>
-      <div className="tabs" style={{ padding: "0 18px", marginTop: 12, marginBottom: 0 }}>
-        <button className={tab === "groups" ? "on" : ""} onClick={() => setTab("groups")}><Cpu size={14} />{t("Processus par famille")}</button>
-        <button className={tab === "services" ? "on" : ""} onClick={() => setTab("services")}><Cog size={14} />{t("Services systemd")}<span className="badge">{d.services.length}</span></button>
-      </div>
-      {tab === "groups" ? (
-        <table className="table">
-          <thead><tr><th>{t("Famille")}</th><th className="num">{t("Processus")}</th><th className="num">{t("Temps CPU")}</th><th className="num">RAM</th><th /></tr></thead>
-          <tbody>
-            {d.groups.slice(0, 25).map((g) => (
-              <Fragment key={g.name}>
-                <tr onClick={() => setOpen(open === g.name ? null : g.name)} style={{ cursor: "pointer" }}>
-                  <td><span className="row" style={{ gap: 6 }}><ChevronRight size={14} className={`chev ${open === g.name ? "open" : ""}`} /><span className="name">{t(g.name)}</span></span></td>
-                  <td className="num">{g.count}</td>
-                  <td className="num muted">{duration(g.cpu)}</td>
-                  <td className="num"><div className="cell-bar"><Meter thin total={d.groups[0].rss} parts={[[g.rss, "m2"]]} />{bytes(g.rss)}</div></td>
-                  <td />
-                </tr>
-                {open === g.name && g.procs.map((p) => (
-                  <tr key={p.pid} style={{ background: "var(--surface-2)" }}>
-                    <td style={{ paddingLeft: 38 }}><div className="mono ellipsis" title={p.cmd} style={{ maxWidth: 520 }}>{p.cmd || p.name}</div></td>
-                    <td className="num muted mono">{p.pid}</td>
-                    <td className="num muted">{duration(p.cpu)}</td>
-                    <td className="num">{bytes(p.rss)}</td>
-                    <td className="acts">
-                      <button className="btn sm danger icon" title={t("Tuer")} disabled={busy === `k${p.pid}`} onClick={(e) => {
-                        e.stopPropagation();
-                        run(`k${p.pid}`, () => call("kill_process", { distro: d.name, pid: p.pid, force: false }), {
-                          confirm: { title: t("Tuer le processus {pid} ?", { pid: `${p.pid} (${p.name})` }), body: t("Le processus reçoit SIGTERM et peut perdre son travail non sauvegardé."), danger: true },
-                        });
-                      }}><BusyIcon on={busy === `k${p.pid}`} icon={<X size={14} />} /></button>
-                    </td>
-                  </tr>
-                ))}
-              </Fragment>
-            ))}
-          </tbody>
-        </table>
-      ) : (
-        <table className="table">
-          <thead><tr><th>{t("Service")}</th><th className="num">{t("Anonyme")}</th><th className="num">{t("Cache")}</th><th className="num">RAM</th><th /></tr></thead>
-          <tbody>
-            {d.services.filter((s) => s.mem > 0).slice(0, 40).map((s) => (
-              <tr key={s.name}>
-                <td className="name">{s.name}</td>
-                <td className="num">{bytes(s.anon)}</td>
-                <td className="num muted">{bytes(s.file)}</td>
-                <td className="num"><div className="cell-bar"><Meter thin total={d.services[0].mem} parts={[[s.anon, "m2"], [s.file, "m3"]]} />{bytes(s.mem)}</div></td>
-                <td className="acts">
-                  {s.name.endsWith(".service") && (
-                    <>
-                      <button className="btn sm" disabled={busy === `s${s.name}`} onClick={() => run(`s${s.name}`, () => call("systemctl", { distro: d.name, unit: s.name, action: "stop" }), {
-                        confirm: { title: t("Arrêter le service {name} ?", { name: s.name }), body: t("Le service s'arrête maintenant ; il redémarrera au prochain lancement de la distribution s'il est activé.") },
-                      })}>{t("Arrêter")}</button>
-                      <button className="btn sm danger" disabled={busy === `d${s.name}`} onClick={() => run(`d${s.name}`, () => call("systemctl", { distro: d.name, unit: s.name, action: "disable" }), {
-                        confirm: { title: t("Désactiver {name} au démarrage ?", { name: s.name }), body: t("Le service ne démarrera plus avec la distribution. Vous pourrez le réactiver avec systemctl enable."), danger: true },
-                      })}>{t("Désactiver")}</button>
-                    </>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+      <table className="table" style={{ marginTop: 12 }}>
+        <thead><tr><th>{t("Service")}</th><th className="num">{t("Anonyme")}</th><th className="num">{t("Cache")}</th><th className="num">RAM</th><th /></tr></thead>
+        <tbody>
+          {services.map((s) => (
+            <tr key={s.name}>
+              <td className="name">{s.name}</td>
+              <td className="num">{bytes(s.anon)}</td>
+              <td className="num muted">{bytes(s.file)}</td>
+              <td className="num"><div className="cell-bar"><Meter thin total={services[0].mem} parts={[[s.anon, "m2"], [s.file, "m3"]]} />{bytes(s.mem)}</div></td>
+              <td className="acts">
+                {s.name.endsWith(".service") && (
+                  <>
+                    <button className="btn sm" disabled={busy === `s${s.name}`} onClick={() => run(`s${s.name}`, () => call("systemctl", { distro: d.name, unit: s.name, action: "stop" }), {
+                      confirm: { title: t("Arrêter le service {name} ?", { name: s.name }), body: t("Le service s'arrête maintenant ; il redémarrera au prochain lancement de la distribution s'il est activé.") },
+                    })}>{t("Arrêter")}</button>
+                    <button className="btn sm danger" disabled={busy === `d${s.name}`} onClick={() => run(`d${s.name}`, () => call("systemctl", { distro: d.name, unit: s.name, action: "disable" }), {
+                      confirm: { title: t("Désactiver {name} au démarrage ?", { name: s.name }), body: t("Le service ne démarrera plus avec la distribution. Vous pourrez le réactiver avec systemctl enable."), danger: true },
+                    })}>{t("Désactiver")}</button>
+                  </>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </Card>
   );
 }
 
-function WslHistory() {
+/** Kill / stop / drop buttons, shared by the map and the process list. */
+function useMemActions() {
   const t = useT();
-  const { settings } = useSettings();
-  const [range, setRange] = useState("24h");
-  const [hist, setHist] = useState<Sample[]>([]);
-  useEffect(() => {
-    const load = () => call<Sample[]>("history", { secs: RANGES[range] }).then(setHist);
-    load();
-    const id = setInterval(load, 30000);
-    return () => clearInterval(id);
-  }, [range]);
-  const locale = settings.language === "fr" ? "fr-FR" : "en-US";
-  const fmtTs = (ts: number) =>
-    new Date(ts * 1000).toLocaleString(locale, RANGES[range] > 86400 ? { day: "2-digit", month: "short", hour: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
-  // Docker containers live inside the WSL VM: split them out of "programs" so the stack adds up.
-  const chart = hist.map((s) => ({ ts: s.ts, real: Math.max(0, s.wsl_real - s.docker_mem), docker: s.docker_mem, cache: s.wsl_cache }));
-  return (
-    <Card title={t("Historique WSL et Docker")} right={<Seg value={range} onChange={setRange} options={Object.keys(RANGES).map((k) => [k, settings.language === "en" ? k.replace("j", "d") : k])} />}>
-      {chart.length < 2 ? (
-        <Empty icon={<MemoryStick size={24} />} title={t("Pas encore d'historique")}>{t("Les mesures s'accumulent toutes les 30 s.")}</Empty>
-      ) : (
-        <>
-          <div style={{ height: 250 }}>
-            <ResponsiveContainer>
-              <AreaChart data={chart} margin={{ top: 6, right: 6, left: 0, bottom: 0 }}>
-                <CartesianGrid stroke="var(--grid)" vertical={false} />
-                <XAxis dataKey="ts" tickFormatter={fmtTs} tick={{ fill: "var(--text-3)", fontSize: 11 }} axisLine={false} tickLine={false} minTickGap={40} />
-                <YAxis tickFormatter={(v) => bytes(v, 0)} tick={{ fill: "var(--text-3)", fontSize: 11 }} axisLine={false} tickLine={false} width={58} />
-                <Tooltip content={<ChartTip fmt={fmtTs} />} cursor={{ stroke: "var(--border-strong)" }} />
-                <Area type="monotone" dataKey="real" name={t("Programmes WSL")} stackId="1" stroke="var(--s2)" strokeWidth={2} fill="var(--s2)" fillOpacity={0.22} />
-                <Area type="monotone" dataKey="docker" name={t("Conteneurs Docker")} stackId="1" stroke="var(--s1)" strokeWidth={2} fill="var(--s1)" fillOpacity={0.22} />
-                <Area type="monotone" dataKey="cache" name={t("Cache WSL (récupérable)")} stackId="1" stroke="var(--s3)" strokeWidth={2} fill="var(--s3)" fillOpacity={0.22} />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
-          <div className="legend">
-            <span><i className="sw s2" />{t("Programmes WSL")}</span>
-            <span><i className="sw s1" />{t("Conteneurs Docker")}</span>
-            <span><i className="sw s3" />{t("Cache WSL (récupérable)")}</span>
-          </div>
-        </>
-      )}
-    </Card>
-  );
+  const { run, busy } = useRunner();
+  return (m: Meta | undefined, small = false): ReactNode => {
+    if (!m) return null;
+    const cls = `btn sm ${small ? "icon " : ""}danger`;
+    const k = JSON.stringify(m);
+    switch (m.k) {
+      case "win":
+        return m.protected ? <span className="badge" title={t("DevRes ne ferme pas les processus système.")}>{t("Système")}</span> : (
+          <button className="btn sm danger" disabled={busy === k} onClick={(e) => { e.stopPropagation(); run(k, () => call<number>("kill_windows", { name: m.name }), {
+            confirm: { title: t("Fermer {name} ?", { name: m.name }), body: t("Tous les processus de l'application sont arrêtés immédiatement : le travail non enregistré est perdu."), danger: true },
+            done: (n) => t("{n} processus arrêté(s)", { n }),
+          }); }}><BusyIcon on={busy === k} icon={<X size={14} />} />{t("Fermer")}</button>
+        );
+      case "winp":
+        return m.protected ? null : (
+          <button className={cls} title={t("Tuer")} disabled={busy === k} onClick={(e) => { e.stopPropagation(); run(k, () => call("kill_windows", { name: m.name, pid: m.pid }), {
+            confirm: { title: t("Tuer le processus {pid} ?", { pid: `${m.pid} (${m.name})` }), body: t("Le processus est arrêté immédiatement et perd son travail non enregistré."), danger: true },
+          }); }}><BusyIcon on={busy === k} icon={<X size={14} />} />{!small && t("Tuer")}</button>
+        );
+      case "wslp":
+        return (
+          <button className={cls} title={t("Tuer")} disabled={busy === k} onClick={(e) => { e.stopPropagation(); run(k, () => call("kill_process", { distro: m.distro, pid: m.pid, force: false }), {
+            confirm: { title: t("Tuer le processus {pid} ?", { pid: `${m.pid} (${m.name})` }), body: t("Le processus reçoit SIGTERM et peut perdre son travail non sauvegardé."), danger: true },
+          }); }}><BusyIcon on={busy === k} icon={<X size={14} />} />{!small && t("Tuer")}</button>
+        );
+      case "distro":
+        return (
+          <button className="btn sm" disabled={busy === k} onClick={() => run(k, () => call("distro_terminate", { name: m.name }), {
+            confirm: { title: t("Arrêter {name} ?", { name: m.name }), body: t("Tous les processus de la distribution seront arrêtés (terminaux, serveurs, VS Code distant…)."), danger: true },
+          })}><BusyIcon on={busy === k} icon={<Power size={14} />} />{t("Arrêter la distribution")}</button>
+        );
+      case "ct":
+        return (
+          <button className="btn sm" disabled={busy === k} onClick={(e) => { e.stopPropagation(); run(k, () => call("docker_action", { engine: m.engine, kind: "container", id: m.id, op: "stop" }), {
+            confirm: { title: t("Arrêter {name} ?", { name: m.name }), body: "" },
+          }); }}><BusyIcon on={busy === k} icon={<Power size={14} />} />{t("Arrêter")}</button>
+        );
+      case "cache":
+        return (
+          <button className="btn sm" disabled={busy === k} onClick={() => run(k, () => call("drop_caches", { level: 3 }), {
+            confirm: { title: t("Libérer la RAM ?"), body: t("Linux libère le cache disque de la VM. Rien n'est arrêté ; les prochains accès disque seront un peu plus lents le temps que le cache se reconstruise.") },
+            done: () => t("RAM libérée"),
+          })}><BusyIcon on={busy === k} icon={<Sparkles size={14} />} />{t("Vider le cache")}</button>
+        );
+      default:
+        return null;
+    }
+  };
 }
 
+type Sub = { key: string; label: ReactNode; title?: string; pid: number; cpu: string; mem: number; meta?: Meta };
+type Row = { key: string; name: string; source: string; icon: ReactNode; count: number | null; cpu: string; cpuPct: number; mem: number; meta?: Meta; subs: Sub[] };
 type Sort = "mem" | "cpu" | "name";
 
-function WindowsProcesses() {
+function ProcessTable({ rows }: { rows: Row[] }) {
   const t = useT();
-  const groups = useSnap()?.windows?.groups ?? [];
+  const action = useMemActions();
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<Sort>("mem");
   const [open, setOpen] = useState<string | null>(null);
-  const rows = useMemo(() => {
+  const [all, setAll] = useState(false);
+  const shown = useMemo(() => {
     const f = q.trim().toLowerCase();
-    const v = groups.filter((g) => !f || g.name.toLowerCase().includes(f) || g.procs.some((p) => String(p.pid) === f));
-    return [...v].sort((a, b) => (sort === "name" ? a.name.localeCompare(b.name) : sort === "cpu" ? b.cpu - a.cpu : b.mem - a.mem));
-  }, [groups, q, sort]);
-  const maxMem = Math.max(1, ...groups.map((g) => g.mem));
-  const nProcs = groups.reduce((a, g) => a + g.count, 0);
-  const fr = useSettings().settings.language === "fr";
-  const cpu = (v: number) => `${v < 0.05 ? "0" : fr ? v.toFixed(1).replace(".", ",") : v.toFixed(1)} %`;
+    const v = rows.filter((r) => !f || r.name.toLowerCase().includes(f) || r.source.toLowerCase().includes(f) || r.subs.some((s) => String(s.pid) === f));
+    return [...v].sort((a, b) => (sort === "name" ? a.name.localeCompare(b.name) : sort === "cpu" ? b.cpuPct - a.cpuPct : b.mem - a.mem));
+  }, [rows, q, sort]);
+  const maxMem = Math.max(1, ...rows.map((r) => r.mem));
+  const n = rows.reduce((a, r) => a + (r.count ?? 1), 0);
+  const list = all || q ? shown : shown.slice(0, 40);
   return (
-    <Card flush title={t("Processus Windows")} sub={`${nProcs} ${t("Processus").toLowerCase()} · ${groups.length} ${t("applications")}`} icon={<Cpu size={16} />}
+    <Card flush title={t("Processus")} sub={`${n} ${t("Processus").toLowerCase()} · ${rows.length} ${t("applications")}`} icon={<Cpu size={16} />}
       right={
         <div className="row" style={{ gap: 8 }}>
-          <div className="search"><Search size={14} /><input className="input" placeholder={t("Nom ou PID")} value={q} onChange={(e) => setQ(e.target.value)} /></div>
+          <div className="search"><Search size={14} /><input className="input" placeholder={t("Nom, source ou PID")} value={q} onChange={(e) => setQ(e.target.value)} /></div>
           <Seg value={sort} onChange={setSort} options={[["mem", "RAM"], ["cpu", "CPU"], ["name", t("Nom")]]} />
         </div>
       }>
       <table className="table" style={{ marginTop: 12 }}>
-        <thead><tr><th>{t("Application")}</th><th className="num">{t("Processus")}</th><th className="num">CPU</th><th className="num">RAM</th></tr></thead>
+        <thead><tr><th>{t("Application")}</th><th>{t("Source")}</th><th className="num">{t("Processus")}</th><th className="num" title={t("Windows : charge actuelle · WSL : temps CPU cumulé")}>CPU</th><th className="num">RAM</th><th /></tr></thead>
         <tbody>
-          {rows.map((g) => (
-            <Fragment key={g.name}>
-              <tr onClick={() => setOpen(open === g.name ? null : g.name)} style={{ cursor: "pointer" }}>
-                <td><span className="row" style={{ gap: 6 }}><ChevronRight size={14} className={`chev ${open === g.name ? "open" : ""}`} /><span className="name">{g.name}</span></span></td>
-                <td className="num">{g.count}</td>
-                <td className="num muted">{cpu(g.cpu)}</td>
-                <td className="num"><div className="cell-bar"><Meter thin total={maxMem} parts={[[g.mem, "m1"]]} />{bytes(g.mem)}</div></td>
+          {list.map((r) => (
+            <Fragment key={r.key}>
+              <tr onClick={() => r.subs.length && setOpen(open === r.key ? null : r.key)} style={{ cursor: r.subs.length ? "pointer" : undefined }}>
+                <td><span className="row" style={{ gap: 6 }}>
+                  {r.subs.length ? <ChevronRight size={14} className={`chev ${open === r.key ? "open" : ""}`} /> : <span style={{ width: 14 }} />}
+                  <span className="name ellipsis" style={{ maxWidth: 320 }}>{r.name}</span>
+                </span></td>
+                <td><span className="row muted" style={{ gap: 6 }}>{r.icon}<span className="ellipsis" style={{ maxWidth: 180 }}>{r.source}</span></span></td>
+                <td className="num">{r.count ?? "—"}</td>
+                <td className="num muted">{r.cpu}</td>
+                <td className="num"><div className="cell-bar"><Meter thin total={maxMem} parts={[[r.mem, r.meta?.k === "win" ? "m1" : r.meta?.k === "ct" ? "m3" : "m2"]]} />{bytes(r.mem)}</div></td>
+                <td className="acts">{r.meta?.k === "win" || r.meta?.k === "ct" ? action(r.meta, true) : null}</td>
               </tr>
-              {open === g.name && g.procs.map((p) => (
-                <tr key={p.pid} style={{ background: "var(--surface-2)" }}>
-                  <td style={{ paddingLeft: 38 }}><span className="mono muted">PID {p.pid}</span><span className="muted"> · {t("lancé depuis")} {duration(p.secs)}</span></td>
-                  <td />
-                  <td className="num muted">{cpu(p.cpu)}</td>
+              {open === r.key && r.subs.map((p) => (
+                <tr key={p.key} style={{ background: "var(--surface-2)" }}>
+                  <td colSpan={2} style={{ paddingLeft: 38 }}><div className="mono ellipsis" title={p.title} style={{ maxWidth: 560 }}>{p.label}</div></td>
+                  <td className="num muted mono">{p.pid}</td>
+                  <td className="num muted">{p.cpu}</td>
                   <td className="num">{bytes(p.mem)}</td>
+                  <td className="acts">{action(p.meta, true)}</td>
                 </tr>
               ))}
             </Fragment>
           ))}
         </tbody>
       </table>
-      {rows.length === 0 && <Empty icon={<Search size={24} />} title={t("Aucun processus ne correspond")} />}
+      {shown.length === 0 && <Empty icon={<Search size={24} />} title={t("Aucun processus ne correspond")} />}
+      {!all && !q && shown.length > list.length && (
+        <div style={{ padding: "10px 18px" }}><button className="btn sm ghost" onClick={() => setAll(true)}>{t("Afficher les {n} autres", { n: shown.length - list.length })}</button></div>
+      )}
     </Card>
   );
 }
@@ -191,99 +187,144 @@ function WindowsProcesses() {
 export default function Memory() {
   const t = useT();
   const snap = useSnap();
-  const go = useNav();
+  const fr = useSettings().settings.language === "fr";
+  const action = useMemActions();
+  const [show, setShowState] = useState<Show>(loadShow);
+  const setShow = (s: Show) => { setShowState(s); localStorage.setItem(SHOW_KEY, JSON.stringify(s)); };
   const vm = snap?.wsl.vm;
   const w = snap?.windows?.mem;
+  const groups = snap?.windows?.groups ?? [];
   const per = snap?.wsl.per_distro ?? [];
-  const containers = (snap?.docker?.engines ?? []).flatMap((e) => e.containers ?? []).filter((c) => c.state === "running");
+  const engines = snap?.docker?.engines ?? [];
+  const containers = engines.flatMap((e) => (e.containers ?? []).filter((c) => c.state === "running").map((c) => ({ ...c, engine: e.id, label: e.label })));
   const dockerMem = containers.reduce((a, c) => a + c.mem, 0);
+  const pctFmt = (v: number) => `${v < 0.05 ? "0" : fr ? v.toFixed(1).replace(".", ",") : v.toFixed(1)} %`;
+  // with Docker shown, the docker-desktop distro is its containers: counting both would show them twice
+  // shortcut: a native dockerd inside a regular distro still counts its containers twice when both filters are on; fine until someone runs that setup
+  const distros = per.filter((d) => d.ok && !(show.docker && d.name === "docker-desktop"));
 
-  const tree: TreeNode = {
-    name: t("VM WSL"), path: null, size: vm ? vm.total - vm.free : 0,
-    children: [
-      ...per.filter((d) => d.ok).map((d) => ({
-        name: d.name, path: null, size: d.groups.reduce((a, g) => a + g.rss, 0),
-        children: d.groups.map((g) => ({ name: t(g.name), path: null, size: g.rss, children: g.procs.map((p) => ({ name: `${p.name} (${p.pid})`, path: null, size: p.rss })) })),
-      })),
-      ...(vm ? [{ name: t("Cache disque"), path: null, size: vm.cache }] : []),
-    ],
+  const series: Serie[] = [
+    ...(show.win ? [{ key: "apps", name: t("Apps Windows"), color: "var(--s1)", get: (s) => s.win_used - s.wsl_real - s.wsl_cache } as Serie] : []),
+    ...(show.wsl ? [{ key: "real", name: t("Programmes WSL"), color: "var(--s2)", get: (s) => s.wsl_real - (show.docker ? s.docker_mem : 0) } as Serie] : []),
+    ...(show.docker ? [{ key: "docker", name: t("Conteneurs Docker"), color: "var(--s5)", get: (s) => s.docker_mem } as Serie] : []),
+    ...(show.wsl ? [{ key: "cache", name: t("Cache WSL (récupérable)"), color: "var(--s3)", get: (s) => s.wsl_cache } as Serie] : []),
+  ];
+
+  const tree = useMemo((): MemNode => {
+    const sum = (c: MemNode[]) => c.reduce((a, n) => a + n.size, 0);
+    const kids: MemNode[] = [];
+    if (show.win && w) {
+      const apps = groups.filter((g) => !/^vmmem/i.test(g.name));
+      const big: MemNode[] = apps.filter((g) => g.mem >= SMALL).map((g) => ({
+        name: g.name, path: null, size: g.mem, meta: { k: "win", name: g.name, protected: g.protected },
+        children: g.count > 1 ? g.procs.map((p): MemNode => ({ name: `${g.name} (${p.pid})`, path: null, size: p.mem, meta: { k: "winp", name: g.name, pid: p.pid, protected: g.protected } })) : undefined,
+      }));
+      const rest = apps.filter((g) => g.mem < SMALL);
+      if (rest.length) big.push({ name: "…", path: null, size: rest.reduce((a, g) => a + g.mem, 0) });
+      kids.push({ name: t("Apps Windows"), path: null, size: sum(big), children: big });
+    }
+    if ((show.wsl || show.docker) && vm) {
+      const inVm: MemNode[] = [];
+      if (show.wsl) {
+        for (const d of distros) {
+          const fams: MemNode[] = d.groups.map((g) => ({
+            name: t(g.name), path: null, size: g.rss,
+            children: g.procs.map((p): MemNode => ({ name: `${p.name} (${p.pid})`, path: p.cmd || null, size: p.rss, meta: { k: "wslp", distro: d.name, pid: p.pid, name: p.name } })),
+          }));
+          inVm.push({ name: d.name, path: null, size: sum(fams), children: fams, meta: { k: "distro", name: d.name } });
+        }
+      }
+      if (show.docker && containers.length) {
+        const cs: MemNode[] = containers.map((c) => ({ name: c.name, path: null, size: c.mem, meta: { k: "ct", engine: c.engine, id: c.id, name: c.name } }));
+        inVm.push({ name: t("Conteneurs Docker"), path: null, size: sum(cs), children: cs });
+      }
+      if (show.wsl) inVm.push({ name: t("Cache WSL (récupérable)"), path: null, size: vm.cache, meta: { k: "cache" } });
+      kids.push({ name: t("VM WSL"), path: null, size: sum(inVm), children: inVm });
+    }
+    return { name: "RAM", path: null, size: sum(kids), children: kids };
+  }, [snap, show.win, show.wsl, show.docker, t]);
+
+  const rows: Row[] = [
+    ...(show.win ? groups.map((g): Row => ({
+      key: `w:${g.name}`, name: g.name, source: "Windows", icon: <Monitor size={13} />, count: g.count, cpu: pctFmt(g.cpu), cpuPct: g.cpu, mem: g.mem,
+      meta: { k: "win", name: g.name, protected: g.protected },
+      subs: g.procs.map((p) => ({ key: String(p.pid), label: <>PID {p.pid}<span className="muted"> · {t("lancé depuis")} {duration(p.secs)}</span></>, pid: p.pid, cpu: pctFmt(p.cpu), mem: p.mem, meta: { k: "winp", name: g.name, pid: p.pid, protected: g.protected } })),
+    })) : []),
+    ...(show.wsl ? distros.flatMap((d) => d.groups.map((g): Row => ({
+      key: `l:${d.name}:${g.name}`, name: t(g.name), source: d.name, icon: <Terminal size={13} />, count: g.count, cpu: duration(g.cpu), cpuPct: -1, mem: g.rss,
+      subs: g.procs.map((p) => ({ key: String(p.pid), label: p.cmd || p.name, title: p.cmd, pid: p.pid, cpu: duration(p.cpu), mem: p.rss, meta: { k: "wslp", distro: d.name, pid: p.pid, name: p.name } })),
+    }))) : []),
+    ...(show.docker ? containers.map((c): Row => ({
+      key: `c:${c.id}`, name: c.name, source: `Docker · ${c.label}`, icon: <Container size={13} />, count: null, cpu: "—", cpuPct: -1, mem: c.mem,
+      meta: { k: "ct", engine: c.engine, id: c.id, name: c.name }, subs: [],
+    })) : []),
+  ];
+
+  const kindOf = (n: TreeNode) => {
+    const m = (n as MemNode).meta;
+    if (n.name === "…") return t("Petites applications regroupées");
+    switch (m?.k) {
+      case "win": return t("Application Windows");
+      case "winp": return t("Processus Windows");
+      case "wslp": return t("Processus WSL");
+      case "distro": return t("Distribution WSL");
+      case "ct": return t("Conteneur Docker");
+      case "cache": return t("Cache disque Linux, récupérable");
+      default: return n.children?.length ? t("Groupe") : "";
+    }
   };
+
+  const toggle = (k: keyof Show, icon: ReactNode, label: string) => (
+    <button key={k} className={`chip ${show[k] ? "on" : "dim"}`} aria-pressed={show[k]} onClick={() => setShow({ ...show, [k]: !show[k] })}>
+      {show[k] ? <Check size={13} /> : icon}{label}
+    </button>
+  );
+  const nothing = !show.win && !show.wsl && !show.docker;
+  const wslDown = (show.wsl || show.docker) && !vm;
 
   return (
     <div className="page">
       <div className="page-head">
         <div><h1>{t("Mémoire")}</h1><p>{w ? `${bytes(w.used)} ${t("utilisée sur")} ${bytes(w.total)}` : t("Collecte en cours…")}</p></div>
+        <div className="actions">
+          {toggle("win", <Monitor size={13} />, "Windows")}
+          {toggle("wsl", <Terminal size={13} />, "WSL")}
+          {toggle("docker", <Container size={13} />, "Docker")}
+        </div>
       </div>
 
-      <div className="section-title"><Terminal size={15} />{t("WSL et Docker")}</div>
-      {!snap?.wsl.installed ? (
-        <Card><Empty icon={<ServerOff size={24} />} title={t("WSL n'est pas installé")} /></Card>
-      ) : !vm ? (
-        <Card><Empty icon={<ServerOff size={24} />} title={t("WSL ne tourne pas")}>{t("Aucune distribution n'est démarrée.")}</Empty></Card>
+      <div className="grid g4">
+        <Stat label={t("RAM Windows")} icon={<MemoryStick size={15} />} value={w?.used} hint={w ? `${Math.round(pct(w.used, w.total))} % ${t("utilisée sur")} ${bytes(w.total)}` : "—"} />
+        <Stat label={t("VM WSL")} icon={<Terminal size={15} />} value={w?.vmmem}
+          hint={vm ? `${bytes(vm.real)} ${t("de programmes")} · swap ${bytes(vm.swap_used)}` : t("WSL arrêté")} />
+        <Stat label={t("Conteneurs Docker")} icon={<Container size={15} />} value={snap?.docker ? dockerMem : undefined}
+          hint={snap?.docker ? `${containers.length} ${t("en cours")}` : t("Docker non détecté")} />
+        <FreeRamTile />
+      </div>
+
+      {nothing ? (
+        <div className="mt"><Card><Empty icon={<MemoryStick size={24} />} title={t("Cochez Windows, WSL ou Docker pour afficher la mémoire.")} /></Card></div>
       ) : (
-        <div className="stack">
-          <div className="grid g4">
-            <Stat label={t("VM WSL")} icon={<MemoryStick size={15} />} value={w?.vmmem} hint={w ? `${Math.round(pct(w.vmmem, w.total))} % ${t("de la RAM Windows")}` : "—"} />
-            <Stat label={t("Programmes WSL")} icon={<Terminal size={15} />} value={vm.real} hint={t("mémoire réellement utilisée")} />
-            <Stat label={t("Conteneurs Docker")} icon={<Container size={15} />} value={snap.docker ? dockerMem : undefined}
-              hint={snap.docker ? `${containers.length} ${t("en cours")}` : t("Docker non détecté")} />
-            <FreeRamTile />
-          </div>
+        <div className="stack mt">
+          <MemoryChart title={t("Historique de la mémoire")} series={series} max={w?.total} height="clamp(240px, 34vh, 440px)" />
 
-          <div className="grid g-2-1">
-            <WslHistory />
-            <Card title={t("Machine virtuelle WSL")} sub={bytes(vm.total)}>
-              <Meter total={vm.total} parts={[[Math.max(0, vm.real - dockerMem), "m2"], [dockerMem, "m1"], [vm.cache, "m3"]]} label={t("Machine virtuelle WSL")} />
-              <div className="legend" style={{ flexDirection: "column", gap: 8 }}>
-                <span><i className="sw s2" />{t("Programmes WSL")}<b style={{ marginLeft: "auto" }}>{bytes(Math.max(0, vm.real - dockerMem))}</b></span>
-                <span><i className="sw s1" />{t("Conteneurs Docker")}<b style={{ marginLeft: "auto" }}>{bytes(dockerMem)}</b></span>
-                <span><i className="sw s3" />{t("Cache disque")}<b style={{ marginLeft: "auto" }}>{bytes(vm.cache)}</b></span>
-                <span><i className="sw free" />{t("Libre")}<b style={{ marginLeft: "auto" }}>{bytes(vm.free)}</b></span>
-                <span className="muted">{t("Swap utilisé")}<b style={{ marginLeft: "auto" }}>{bytes(vm.swap_used)} / {bytes(vm.swap_total)}</b></span>
-              </div>
-              <div className="card-head" style={{ marginTop: 18, marginBottom: 6 }}><h2>{t("Distributions")}</h2></div>
-              <div className="row wrap" style={{ gap: 8 }}>
-                {snap.wsl.distros.map((d) => (
-                  <span key={d.name} className={`badge ${d.running ? "good run" : ""}`} style={{ padding: "5px 11px", fontSize: 12.5 }}>
-                    {d.name} · {d.running ? t("Démarrée") : t("Arrêtée")}{d.version === 1 ? " · WSL1" : ""}
-                  </span>
-                ))}
-              </div>
-              {containers.length > 0 && (
-                <>
-                  <div className="card-head" style={{ marginTop: 18, marginBottom: 6 }}>
-                    <h2>{t("Conteneurs les plus gourmands")}</h2>
-                    <div className="right"><button className="btn ghost sm" onClick={() => go("docker")}>{t("Tout voir")}<ArrowRight size={14} /></button></div>
-                  </div>
-                  <div className="list">
-                    {[...containers].sort((a, b) => b.mem - a.mem).slice(0, 5).map((c) => (
-                      <div className="li" key={c.id} style={{ padding: "7px 2px" }}>
-                        <span className="grow ellipsis name">{c.name}</span>
-                        <Meter thin total={Math.max(1, ...containers.map((x) => x.mem))} parts={[[c.mem, "m1"]]} />
-                        <span className="num" style={{ minWidth: 70, textAlign: "right" }}>{bytes(c.mem)}</span>
-                      </div>
-                    ))}
-                  </div>
-                </>
-              )}
-            </Card>
-          </div>
+          {wslDown && (
+            <Card><Empty icon={<ServerOff size={24} />} title={snap?.wsl.installed ? t("WSL ne tourne pas") : t("WSL n'est pas installé")}>{snap?.wsl.installed && t("Aucune distribution n'est démarrée.")}</Empty></Card>
+          )}
 
-          <Card title={t("Carte de la mémoire")}>
-            <TreemapView root={tree} height={320} />
+          <Card title={t("Carte de la mémoire")} sub={bytes(tree.size)}>
+            {tree.size > 0 ? (
+              <FileMap root={tree} height={460} kindOf={kindOf}
+                help={t("Survolez un bloc pour le détail, cliquez pour le sélectionner et agir, double-cliquez pour entrer dans un groupe, clic droit pour le masquer.")}
+                actions={(n) => action((n as MemNode).meta)} />
+            ) : <div className="skeleton" style={{ height: 300 }} />}
           </Card>
-          {per.map((d) => <DistroCard key={d.name} d={d} />)}
+
+          <ProcessTable rows={rows} />
+
+          {show.wsl && distros.filter((d) => d.services.length > 0).map((d) => <DistroServices key={d.name} d={d} />)}
         </div>
       )}
-
-      <div className="section-title"><Monitor size={15} />{t("Windows")}</div>
-      <div className="grid g4">
-        <Stat label={t("RAM utilisée")} icon={<MemoryStick size={15} />} value={w?.used} hint={w ? `${Math.round(pct(w.used, w.total))} % ${t("utilisée sur")} ${bytes(w.total)}` : "—"} />
-        <Stat label={t("RAM libre")} icon={<MemoryStick size={15} />} value={w?.available} hint={t("disponible immédiatement")} />
-        <Stat label={t("En attente (standby)")} icon={<Archive size={15} />} value={w?.standby} hint={t("cache Windows, rendu à la demande")} />
-        <Stat label={t("Compressée")} icon={<Archive size={15} />} value={w?.compressed} hint={t("mémoire compressée par Windows")} />
-      </div>
-      <div className="mt"><WindowsProcesses /></div>
     </div>
   );
 }

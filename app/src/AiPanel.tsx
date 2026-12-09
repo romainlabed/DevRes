@@ -1,5 +1,5 @@
 import { ReactNode, useEffect, useRef, useState } from "react";
-import { ArrowUp, Bot, Check, CheckCircle2, Copy, FolderSearch, History, Loader2, MemoryStick, RotateCcw, ScanSearch, Search, Settings2, ShieldAlert, ShieldCheck, Sparkles, Wrench, X, XCircle } from "lucide-react";
+import { ArrowUp, Bot, Cpu, Check, CheckCircle2, Copy, FolderSearch, History, Loader2, MemoryStick, RotateCcw, ScanSearch, Search, Settings2, ShieldAlert, ShieldCheck, Sparkles, Wrench, X, XCircle } from "lucide-react";
 import { ago, AiEvent, bytes, call, Cleanup, ExecResult, Offer, useEvent } from "./api";
 import { useNav, useSettings } from "./App";
 import { useT } from "./i18n";
@@ -12,6 +12,7 @@ type Status = { state: "running" | "done" | "failed" | "declined"; freed?: numbe
 const TOOL: Record<string, [string, ReactNode]> = {
   overview: ["Vue d'ensemble consultée", <Search size={12} />],
   list_cleanups: ["Suggestions de nettoyage lues", <ScanSearch size={12} />],
+  list_processes: ["Programmes en cours examinés", <Cpu size={12} />],
   find_dev_caches: ["Caches de dev analysés", <FolderSearch size={12} />],
   find_duplicates: ["Doublons recherchés", <Copy size={12} />],
   propose_plan: ["Plan préparé", <Sparkles size={12} />],

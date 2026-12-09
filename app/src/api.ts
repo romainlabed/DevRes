@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 // ---------- types (mirror of the Rust JSON) ----------
 export type WinMem = { total: number; available: number; used: number; standby: number; modified: number; committed: number; commit_limit: number; compressed: number; vmmem: number };
 export type WinProc = { pid: number; mem: number; cpu: number; secs: number };
-export type ProcGroup = { name: string; count: number; mem: number; cpu: number; procs: WinProc[] };
+export type ProcGroup = { name: string; count: number; mem: number; cpu: number; cpu_total: number; protected: boolean; procs: WinProc[] };
 export type Distro = { name: string; running: boolean; version: number; default: boolean };
 export type LinuxProc = { pid: number; name: string; cmd: string; rss: number; cpu: number };
 export type LinuxGroup = { name: string; count: number; rss: number; cpu: number; procs: LinuxProc[] };
@@ -62,7 +62,9 @@ export type Action =
   | { type: "compact"; path: string }
   | { type: "clean"; distro: string; path: string }
   | { type: "trash"; path: string; duplicate?: boolean }
-  | { type: "fstrim"; distro: string };
+  | { type: "fstrim"; distro: string }
+  | { type: "win_kill"; name: string }
+  | { type: "kill"; distro: string; pid: number };
 export type Candidate = { id: string; kind: string; resource: "ram" | "disk"; label: string; detail: string; gain: number; idle_secs: number | null; action: Action };
 /** A suggestion the assistant put in its plan (Candidate + policy). */
 export type Offer = Candidate & { level: "safe" | "risky" | "sensitive"; category: Sensitive | "unknown" | null; confirm: boolean; reason?: string };

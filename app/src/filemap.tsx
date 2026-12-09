@@ -83,6 +83,18 @@ function groups(root: TreeNode) {
   return m;
 }
 
+/** Names from below `from` down to `to`, or null when `to` is not in the tree. */
+function namesTo(from: TreeNode, to: TreeNode): string[] | null {
+  if (from === to) return [];
+  for (const c of from.children ?? []) {
+    const p = namesTo(c, to);
+    if (p) return [c.name, ...p];
+  }
+  return null;
+}
+const walk = (root: TreeNode, names: string[]) =>
+  names.reduce<TreeNode | undefined>((n, name) => n?.children?.find((c) => c.name === name), root);
+
 /** Folders from below `from` down to `to` (inclusive), for the breadcrumb. */
 function pathTo(from: TreeNode, to: TreeNode): TreeNode[] {
   for (const c of from.children ?? []) {
@@ -152,8 +164,13 @@ function palette(g: number, dark: boolean) {
 
 const swatch = (g: number) => ({ background: `oklch(0.62 ${g < 0 ? 0.012 : 0.12} ${g < 0 ? 260 : HUES[g]})` });
 
-export function FileMap({ root, height = 540, onExpand, actions }: {
+export function FileMap({ root, height = 540, onExpand, actions, kindOf, help }: {
+  /** A new root with the same names (live data) keeps the current folder, selection and hidden items. */
   root: TreeNode;
+  /** Type shown in the tooltip (default: file type from the extension). */
+  kindOf?: (n: TreeNode) => string;
+  /** Hint shown when nothing is selected. */
+  help?: string;
   height?: number;
   /** Loads the content of a folder the stored scan merged into one block. */
   onExpand?: (n: TreeNode) => Promise<TreeNode | null>;
@@ -167,12 +184,20 @@ export function FileMap({ root, height = 540, onExpand, actions }: {
   const [W, setW] = useState(0);
   const [trail, setTrail] = useState<TreeNode[]>([root]);
   const [hover, setHover] = useState<{ b: Box; mx: number; my: number } | null>(null);
-  const [sel, setSel] = useState<Box | null>(null);
+  const [selN, setSelN] = useState<TreeNode | null>(null);
   const [loading, setLoading] = useState(false);
   const [rev, setRev] = useState(0); // bumps when a folder gets expanded in place
   const [hidden, setHidden] = useState<Set<TreeNode>>(new Set()); // right-clicked out of the map
   const dark = useDark();
-  if (trail[0] !== root) { setTrail([root]); setSel(null); setHidden(new Set()); }
+  if (trail[0] !== root) {
+    const old = trail[0];
+    const move = (n: TreeNode) => { const p = namesTo(old, n); return p ? walk(root, p) : undefined; };
+    const next = [root];
+    for (const n of trail.slice(1)) { const m = move(n); if (!m) break; next.push(m); }
+    setTrail(next);
+    setSelN(selN ? move(selN) ?? null : null);
+    setHidden(new Set([...hidden].map(move).filter((n): n is TreeNode => !!n)));
+  }
   const cur = trail[trail.length - 1] ?? root;
 
   useEffect(() => {
@@ -183,6 +208,9 @@ export function FileMap({ root, height = 540, onExpand, actions }: {
 
   const gmap = useMemo(() => groups(cur), [cur, rev]);
   const { boxes, frames } = useMemo(() => (W ? layout(cur, W, height, gmap, hidden) : { boxes: [], frames: [] }), [cur, W, height, gmap, hidden]);
+  const sel = selN ? frames.find((b) => b.n === selN) ?? boxes.find((b) => b.n === selN) ?? null : null;
+  const setSel = (b: Box | null) => setSelN(b?.n ?? null);
+  const kind = (n: TreeNode) => (kindOf ? kindOf(n) : t(typeOf(n)));
 
   useEffect(() => {
     const c = cv.current;
@@ -280,7 +308,7 @@ export function FileMap({ root, height = 540, onExpand, actions }: {
     const h = new Set(hidden);
     if (h.has(n)) h.delete(n); else h.add(n);
     setHidden(h); setHover(null);
-    if (sel?.n === n) setSel(null);
+    if (selN === n) setSelN(null);
   };
   const up = () => { if (trail.length > 1) { setTrail(trail.slice(0, -1)); setSel(null); } };
 
@@ -316,7 +344,7 @@ export function FileMap({ root, height = 540, onExpand, actions }: {
             <div className="hl" style={{ left: hover.b.x, top: hover.b.y, width: hover.b.w, height: hover.b.h }} />
             <div className="tip" style={{ left: Math.max(4, Math.min(hover.mx + 14, W - 392)), top: hover.my + 16 > height - 90 ? hover.my - 90 : hover.my + 16 }}>
               <div className="r" style={{ marginTop: 0 }}><span className="sw" style={swatch(hover.b.g)} /><b className="ellipsis">{name(hover.b.n)}</b></div>
-              <div className="r">{bytes(hover.b.n.size)}{share(hover.b.n)} · {t(typeOf(hover.b.n))}</div>
+              <div className="r">{bytes(hover.b.n.size)}{share(hover.b.n)} · {kind(hover.b.n)}</div>
               {hover.b.n.path && <div className="p">{hover.b.n.path}</div>}
             </div>
           </>
@@ -328,7 +356,7 @@ export function FileMap({ root, height = 540, onExpand, actions }: {
           <>
             <span className="ic" style={swatch(sel.g)} />
             <div className="txt">
-              <div className="ellipsis"><b>{name(sel.n)}</b> <span className="muted">{bytes(sel.n.size)}{share(sel.n)} · {t(typeOf(sel.n))}</span></div>
+              <div className="ellipsis"><b>{name(sel.n)}</b> <span className="muted">{bytes(sel.n.size)}{share(sel.n)} · {kind(sel.n)}</span></div>
               <div className="p ellipsis" title={sel.n.path ?? ""}>{sel.n.path}</div>
             </div>
             {isDir(sel.n) && <button className="btn sm" onClick={() => zoom(sel.n, sel)}><Folder size={13} />{t("Ouvrir")}</button>}
@@ -336,7 +364,7 @@ export function FileMap({ root, height = 540, onExpand, actions }: {
             {actions?.(sel.n)}
           </>
         ) : (
-          <span className="muted">{t("Survolez pour voir un fichier, cliquez pour le sélectionner, double-cliquez pour entrer dans un dossier, clic droit pour le masquer de la carte.")}</span>
+          <span className="muted">{help ?? t("Survolez pour voir un fichier, cliquez pour le sélectionner, double-cliquez pour entrer dans un dossier, clic droit pour le masquer de la carte.")}</span>
         )}
       </div>
       <div className="fmap-legend">

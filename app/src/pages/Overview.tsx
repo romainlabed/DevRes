@@ -1,13 +1,11 @@
 import { useEffect, useState } from "react";
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ArrowRight, Box, Cpu, Database, HardDrive, MemoryStick, Package, Sparkles, Trash2, Zap } from "lucide-react";
-import { bytes, call, Candidate, pct, Sample } from "../api";
-import { useNav, useSettings, useSnap } from "../App";
+import { bytes, call, Candidate, pct } from "../api";
+import { useNav, useSnap } from "../App";
 import { useT } from "../i18n";
-import { BusyIcon, Card, ChartTip, Empty, Meter, Seg, Stat, useRunner } from "../ui";
+import { BusyIcon, Card, Empty, Meter, Stat, useRunner } from "../ui";
+import { MemoryChart } from "../memchart";
 import { CandidateRow } from "./Candidates";
-
-export const RANGES: Record<string, number> = { "1h": 3600, "24h": 86400, "7j": 7 * 86400, "30j": 30 * 86400 };
 
 export function useCandidates() {
   const snap = useSnap();
@@ -39,17 +37,7 @@ export default function Overview() {
   const t = useT();
   const snap = useSnap();
   const go = useNav();
-  const { settings } = useSettings();
-  const [range, setRange] = useState("24h");
-  const [hist, setHist] = useState<Sample[]>([]);
   const { items, reload } = useCandidates();
-
-  useEffect(() => {
-    const load = () => call<Sample[]>("history", { secs: RANGES[range] }).then(setHist);
-    load();
-    const id = setInterval(load, 30000);
-    return () => clearInterval(id);
-  }, [range]);
 
   const w = snap?.windows?.mem;
   const vm = snap?.wsl.vm;
@@ -64,10 +52,6 @@ export default function Overview() {
     return a + df.layers_size + df.volumes.reduce((x, v) => x + v.size, 0) + df.build_cache.reduce((x, b) => x + b.size, 0) + df.containers.reduce((x, c) => x + (c.size_rw ?? 0), 0);
   }, 0);
   const winApps = w ? Math.max(0, w.used - w.vmmem) : 0;
-  const locale = settings.language === "fr" ? "fr-FR" : "en-US";
-  const fmtTs = (ts: number) =>
-    new Date(ts * 1000).toLocaleString(locale, RANGES[range] > 86400 ? { day: "2-digit", month: "short", hour: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
-  const chart = hist.map((s) => ({ ts: s.ts, apps: Math.max(0, s.win_used - s.wsl_real - s.wsl_cache), real: s.wsl_real, cache: s.wsl_cache }));
 
   return (
     <div className="page">
@@ -87,32 +71,14 @@ export default function Overview() {
       </div>
 
       <div className="grid g-2-1 mt">
-        <Card title={t("Historique de la mémoire")} right={<div className="row" style={{ gap: 8 }}><Seg value={range} onChange={setRange} options={Object.keys(RANGES).map((k) => [k, settings.language === "en" ? k.replace("j", "d") : k])} /><button className="btn ghost sm" onClick={() => go("memory")}>{t("Détails")}<ArrowRight size={14} /></button></div>}>
-          {chart.length < 2 ? (
-            <Empty icon={<MemoryStick size={24} />} title={t("Pas encore d'historique")}>{t("Les mesures s'accumulent toutes les 30 s.")}</Empty>
-          ) : (
-            <>
-              <div style={{ height: 250 }}>
-                <ResponsiveContainer>
-                  <AreaChart data={chart} margin={{ top: 6, right: 6, left: 0, bottom: 0 }}>
-                    <CartesianGrid stroke="var(--grid)" vertical={false} />
-                    <XAxis dataKey="ts" tickFormatter={fmtTs} tick={{ fill: "var(--text-3)", fontSize: 11 }} axisLine={false} tickLine={false} minTickGap={40} />
-                    <YAxis tickFormatter={(v) => bytes(v, 0)} tick={{ fill: "var(--text-3)", fontSize: 11 }} axisLine={false} tickLine={false} width={58} />
-                    <Tooltip content={<ChartTip fmt={fmtTs} />} cursor={{ stroke: "var(--border-strong)" }} />
-                    <Area type="monotone" dataKey="apps" name={t("Apps Windows")} stackId="1" stroke="var(--s1)" strokeWidth={2} fill="var(--s1)" fillOpacity={0.22} />
-                    <Area type="monotone" dataKey="real" name={t("Programmes WSL")} stackId="1" stroke="var(--s2)" strokeWidth={2} fill="var(--s2)" fillOpacity={0.22} />
-                    <Area type="monotone" dataKey="cache" name={t("Cache WSL (récupérable)")} stackId="1" stroke="var(--s3)" strokeWidth={2} fill="var(--s3)" fillOpacity={0.22} />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </div>
-              <div className="legend">
-                <span><i className="sw s1" />{t("Apps Windows")}</span>
-                <span><i className="sw s2" />{t("Programmes WSL")}</span>
-                <span><i className="sw s3" />{t("Cache WSL (récupérable)")}</span>
-              </div>
-            </>
-          )}
-        </Card>
+        <MemoryChart title={t("Historique de la mémoire")} height={250} max={w?.total} fill
+          right={<button className="btn ghost sm" onClick={() => go("memory")}>{t("Détails")}<ArrowRight size={14} /></button>}
+          series={[
+            { key: "apps", name: t("Apps Windows"), color: "var(--s1)", get: (s) => s.win_used - s.wsl_real - s.wsl_cache },
+            { key: "real", name: t("Programmes WSL"), color: "var(--s2)", get: (s) => s.wsl_real - s.docker_mem },
+            { key: "docker", name: t("Conteneurs Docker"), color: "var(--s5)", get: (s) => s.docker_mem },
+            { key: "cache", name: t("Cache WSL (récupérable)"), color: "var(--s3)", get: (s) => s.wsl_cache },
+          ]} />
 
         <Card title={t("Répartition de la RAM Windows")} right={<button className="btn ghost sm" onClick={() => go("memory")}>{t("Détails")}<ArrowRight size={14} /></button>}>
           {w ? (

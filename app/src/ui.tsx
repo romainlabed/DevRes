@@ -1,7 +1,6 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { AlertTriangle, ArrowRight, Check, CheckCircle2, ChevronDown, ChevronRight, Loader2, Minus, Plus, RotateCcw, Wand2, XCircle } from "lucide-react";
-import { ResponsiveContainer, Treemap as RTreemap } from "recharts";
-import { bytes, bytesParts, TreeNode } from "./api";
+import { AlertTriangle, ArrowRight, Check, CheckCircle2, ChevronDown, Loader2, Minus, Plus, RotateCcw, Wand2, XCircle } from "lucide-react";
+import { bytes, bytesParts } from "./api";
 import { useT } from "./i18n";
 
 export function Card({ title, sub, icon, right, children, flush, className = "" }: {
@@ -164,68 +163,6 @@ export function useRunner() {
 
 export function BusyIcon({ on, icon }: { on: boolean; icon: ReactNode }) {
   return on ? <Loader2 size={15} className="spin" /> : <>{icon}</>;
-}
-
-// ---------- treemap with drill-down ----------
-
-// one hue: area already encodes size; cycling hues would imply categories
-
-function Cell(props: any) {
-  const { x, y, width, height, name, size, depth, index, onPick, root } = props;
-  if (depth !== 1 || width < 2 || height < 2) return null;
-  const fill = "var(--s1)";
-  const showLabel = width > 70 && height > 34;
-  return (
-    <g className="tm-cell" onClick={() => onPick(index)}>
-      <rect x={x + 1} y={y + 1} width={Math.max(0, width - 2)} height={Math.max(0, height - 2)} rx={6} fill={fill} />
-      {showLabel && (
-        <>
-          <text x={x + 10} y={y + 20} fill="#fff" fontSize={12.5} fontWeight={600} style={{ pointerEvents: "none" }}>
-            {String(name).length > width / 8 ? String(name).slice(0, Math.max(3, Math.floor(width / 8) - 1)) + "…" : name}
-          </text>
-          <text x={x + 10} y={y + 36} fill="rgba(255,255,255,.85)" fontSize={11.5} style={{ pointerEvents: "none" }}>
-            {bytes(size)}{root?.size ? ` · ${Math.round((size / root.size) * 100)} %` : ""}
-          </text>
-        </>
-      )}
-      <title>{`${name} — ${bytes(size)}`}</title>
-    </g>
-  );
-}
-
-export function TreemapView({ root, onLeaf, height = 380 }: { root: TreeNode; onLeaf?: (n: TreeNode) => void; height?: number }) {
-  const t = useT();
-  const [trail, setTrail] = useState<TreeNode[]>([root]);
-  const cur = trail[trail.length - 1] ?? root;
-  if (trail[0] !== root) setTrail([root]);
-  const data = (cur.children ?? []).filter((c) => c.size > 0).map((c) => ({ ...c, children: undefined, node: c }));
-  const pick = (i: number) => {
-    const n: TreeNode | undefined = data[i]?.node;
-    if (n?.children?.length) setTrail([...trail, n]);
-    else if (n) onLeaf?.(n);
-  };
-  return (
-    <div>
-      <div className="crumbs">
-        {trail.map((n, i) => (
-          <span key={i} className="row" style={{ gap: 4 }}>
-            {i > 0 && <ChevronRight size={13} />}
-            {i < trail.length - 1 ? <button onClick={() => setTrail(trail.slice(0, i + 1))}>{n.name}</button> : <b>{n.name}</b>}
-          </span>
-        ))}
-        <span className="muted" style={{ marginLeft: "auto" }}>{bytes(cur.size)}</span>
-      </div>
-      {data.length === 0 ? (
-        <div className="empty">{t("Rien dans cette catégorie.")}</div>
-      ) : (
-        <div style={{ height }}>
-          <ResponsiveContainer>
-            <RTreemap data={data} dataKey="size" isAnimationActive={false} content={<Cell onPick={pick} root={cur} />} />
-          </ResponsiveContainer>
-        </div>
-      )}
-    </div>
-  );
 }
 
 export function ChartTip({ active, payload, label, fmt }: any) {
