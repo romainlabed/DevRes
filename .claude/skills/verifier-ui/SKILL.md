@@ -28,9 +28,30 @@ L'app est une WebView2 : on l'ouvre avec un port de debug et un script Node pilo
 - Ne pas cliquer sur une suggestion (`.ai-prompt`) ni envoyer de message : l'app de test partage le Gestionnaire d'identifiants avec l'app installée, donc l'appel part vraiment vers l'API avec la clé de l'utilisateur (coût). `window.__TAURI_INTERNALS__.invoke` n'est pas remplaçable (propriété non writable) : impossible de simuler `ai_chat` par CDP.
 - Si une vraie réponse est nécessaire, demander d'abord à l'utilisateur ; garder le profil de test en « Tout demander » pour que rien ne s'exécute.
 
+## Depuis un worktree
+
+- `git.exe` obligatoire dans `E:\ProjectDev\DevRes.worktrees\<slug>` (le `.git` pointe vers un chemin `E:/`, `git` de WSL échoue).
+- `npm ci` dans `app/` du worktree avant `tsc` ou le build.
+- Le script de captures marche depuis le worktree (chemins relatifs) : `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& 'E:\ProjectDev\DevRes.worktrees\<slug>\scripts\dev-shots.ps1'"` (sans `-ExecutionPolicy Bypass`, PowerShell refuse le script).
+- Page Programmes : `SHOTS_WAIT=15000` (le calcul de la liste prend quelques secondes).
+
+## Tester une désinstallation de bout en bout (page Programmes)
+
+Jamais sur un vrai logiciel. On crée un faux programme dans HKCU, dont le « désinstalleur » supprime sa propre clé :
+```powershell
+$k='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\DevResTestDummy'
+$loc="$env:TEMP\devres-dummy"; New-Item -ItemType Directory -Force $loc | Out-Null; Set-Content "$loc\dummy.txt" ('x'*50000)
+New-Item -Force $k | Out-Null
+Set-ItemProperty $k DisplayName 'DevRes Test Dummy'; Set-ItemProperty $k InstallLocation $loc
+Set-ItemProperty $k UninstallString 'cmd.exe /c rmdir /s /q "%TEMP%\devres-dummy" & reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\DevResTestDummy" /f'
+```
+Pour tester les restes proposés à la Corbeille, retirer le `rmdir` et créer aussi `%LOCALAPPDATA%\DevRes Test Dummy`.
+Puis lancer l'app de debug (port 9223, données isolées) et `node references/uninstall-dummy.mjs <outDir>` : le script filtre sur « DevRes Test Dummy », s'arrête si la liste ne contient pas exactement ce programme, et c'est le seul cas où cliquer « Confirmer » est permis. Vérifier ensuite : clé absente (`Test-Path $k` → False), ligne `program` dans la table `cleanups` de `%TEMP%\devres-test\devres.db` avec le gain mesuré.
+winget : seulement « Vérifier » (lecture), jamais « Mettre à jour » pendant un test.
+
 ## Règles de design voulues par l'utilisateur
 
-Moderne et soigné, mode clair et sombre (thème Système par défaut). Toute nouvelle interface reprend la DA existante : jetons de `styles.css` (`--accent-grad`, `--surface-*`, `.card`, `.btn`, `.badge`, `.seg`, `.setting`), icônes lucide, textes FR traduits dans `i18n.ts`. Paramètres : menu de sections à gauche (`.settings-nav`, boutons `.nav`), une section à la fois à droite (titre + phrase, puis cartes de lignes `.setting`) ; l'onglet ouvert vit dans `location.hash` (`#ai` depuis le panneau IA). Pas de widget natif : listes déroulantes = `PillMenu` (`field` pour un champ de formulaire, options `group` pour des sous-titres), réglages numériques = `RangeField` (curseur comme Réglages WSL, puce « Par défaut » qui remet la valeur par défaut, affichée en grisé quand on y est), `NumberField` seulement pour une valeur à taper (port MCP) ; jamais de `<select>` ni de `type="number"` (roulette native). Couleurs de séries validées avec le skill `dataviz` (`--s1..--s3`) ; la treemap utilise une seule teinte (la surface encode la taille).
+Moderne et soigné, mode clair et sombre (thème Système par défaut). Toute nouvelle interface reprend la DA existante : jetons de `styles.css` (`--accent-grad`, `--surface-*`, `.card`, `.btn`, `.badge`, `.seg`, `.setting`), icônes lucide, textes FR traduits dans `i18n.ts`. Paramètres : menu de sections à gauche (`.settings-nav`, boutons `.nav`), une section à la fois à droite (titre + phrase, puis cartes de lignes `.setting`) ; l'onglet ouvert vit dans `location.hash` (`#ai` depuis le panneau IA). Pas de widget natif : listes déroulantes = `PillMenu` (`field` pour un champ de formulaire, options `group` pour des sous-titres), réglages numériques = `RangeField` (curseur comme Réglages WSL, puce « Par défaut » qui remet la valeur par défaut, affichée en grisé quand on y est), `NumberField` seulement pour une valeur à taper (port MCP) ; jamais de `<select>` ni de `type="number"` (roulette native). Couleurs de séries validées avec le skill `dataviz` (`--s1..--s3`) ; la treemap utilise une seule teinte (la surface encode la taille). Exception voulue par l'utilisateur : la carte « Répartition de la taille » de la page Programmes donne une couleur différente à chaque programme : la couleur dominante de son logo (commande `program_icons`, `icons.rs`), sinon une teinte `HUES` stable tirée du nom (`tint()` dans `Programs.tsx`). Logos aussi dans la liste « Tous les programmes ». Pas de carré blanc derrière les logos de la carte (refusé : « moche ») ; nom sous le logo quand il ne tient pas à côté. Dans les tuiles du haut, actions en boutons avec libellé (« Désinstaller », « Mettre à jour »), pas en petites icônes : l'utilisateur les trouvait difficiles à utiliser. Les logos arrivent après la liste : attendre ~20 s (`SHOTS_WAIT`) avant de capturer. Il a refusé le gris uni et les couleurs par catégorie d'usage (« moche »).
 
 ## Lancer l'app en local pour l'utilisateur (« lance-moi l'app »)
 
