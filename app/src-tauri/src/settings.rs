@@ -9,10 +9,11 @@ pub struct Modules {
     pub ram_wsl: bool,
     pub docker: bool,
     pub storage: bool,
+    pub programs: bool,
 }
 impl Default for Modules {
     fn default() -> Self {
-        Self { ram_windows: true, ram_wsl: true, docker: true, storage: true }
+        Self { ram_windows: true, ram_wsl: true, docker: true, storage: true, programs: true }
     }
 }
 
@@ -65,6 +66,42 @@ impl Ai {
     }
 }
 
+/// Installed programs page, its cleanup rule and its uninstall safety switches.
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct Programs {
+    /// show updates and system components
+    pub show_system: bool,
+    /// critical components (system, drivers, WSL, DevRes, WebView2) can be uninstalled
+    pub allow_critical: bool,
+    /// read C:\Windows\Prefetch (needs admin, on demand) for the last use
+    pub prefetch: bool,
+    pub candidates: bool,
+    pub idle_days: u32,
+    pub min_size_gb: f64,
+    /// "used recently" warning before an uninstall
+    pub recent_days: u32,
+    pub toolchains: bool,
+    /// send the program list to the AI
+    pub ai: bool,
+    pub winget: bool,
+    /// manual | daily | weekly
+    pub winget_every: String,
+    /// QuietUninstallString or msiexec /qn when available
+    pub quiet: bool,
+    pub restore_point: bool,
+    pub leftovers: bool,
+}
+impl Default for Programs {
+    fn default() -> Self {
+        Self {
+            show_system: false, allow_critical: false, prefetch: false, candidates: true, idle_days: 90, min_size_gb: 1.0,
+            recent_days: 7, toolchains: true, ai: false, winget: true, winget_every: "manual".into(), quiet: false,
+            restore_point: true, leftovers: true,
+        }
+    }
+}
+
 /// Local MCP server (HTTP on 127.0.0.1) for coding agents such as Claude Code.
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
@@ -102,6 +139,7 @@ pub struct Settings {
     pub retention_days: u32,
     pub ai: Ai,
     pub mcp: Mcp,
+    pub programs: Programs,
     /// cleanup suggestions the user chose to never see again (candidate ids)
     pub ignored: Vec<String>,
 }
@@ -124,6 +162,7 @@ impl Default for Settings {
             retention_days: 90,
             ai: Ai::default(),
             mcp: Mcp::default(),
+            programs: Programs::default(),
             ignored: Vec::new(),
         }
     }

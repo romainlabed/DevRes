@@ -257,7 +257,9 @@ pub fn refresh_docker_df(st: &State) {
 
 /// Memory sample every call; per-entity activity only when `activity` (every 30 s, it writes one row per app).
 fn record(st: &State, snap: &Value, activity: bool) {
+    let exes = if activity && st.settings.read().unwrap().modules.programs { winsys::exe_paths(&mut st.sys.lock().unwrap()) } else { vec![] };
     let db = st.db.lock().unwrap();
+    let _ = history::touch_exes(&db, &exes);
     let w = &snap["windows"]["mem"];
     let vm = &snap["wsl"]["vm"];
     let mut docker_mem = 0;
@@ -414,6 +416,12 @@ pub fn run(app: AppHandle) {
                 let _ = history::prune(&st.db.lock().unwrap(), s.retention_days);
                 if s.modules.storage {
                     scheduled_scans(&app, &st);
+                }
+                if s.modules.programs && crate::programs::winget_due(&st) {
+                    let a = app.clone();
+                    std::thread::spawn(move || {
+                        let _ = crate::programs::winget_check(&a.state::<State>());
+                    });
                 }
             }
             tick += 1;

@@ -7,6 +7,8 @@ pub mod docker;
 pub mod elevated;
 pub mod history;
 pub mod mcp;
+pub mod icons;
+pub mod programs;
 pub mod scan;
 pub mod settings;
 pub mod tools;
@@ -143,6 +145,15 @@ pub fn run() {
             commands::mcp_info,
             commands::mcp_regen_token,
             commands::app_version,
+            commands::programs_list,
+            commands::programs_measure,
+            commands::program_icons,
+            commands::programs_prefetch,
+            commands::program_uninstall,
+            commands::program_trash_leftover,
+            commands::restore_point,
+            commands::winget_check,
+            commands::winget_upgrade,
         ])
         .build(tauri::generate_context!())
         .expect("error while building DevRes")

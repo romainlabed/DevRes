@@ -18,7 +18,8 @@ pub fn open(dir: &Path) -> rusqlite::Result<Connection> {
             last_active INTEGER, counter REAL, PRIMARY KEY(kind, key));
          CREATE TABLE IF NOT EXISTS scans(target TEXT PRIMARY KEY, ts INTEGER, data TEXT);
          CREATE TABLE IF NOT EXISTS cleanups(ts INTEGER NOT NULL, kind TEXT, label TEXT, gain INTEGER);
-         CREATE TABLE IF NOT EXISTS ai_usage(ts INTEGER NOT NULL, provider TEXT, model TEXT, input INTEGER, output INTEGER);",
+         CREATE TABLE IF NOT EXISTS ai_usage(ts INTEGER NOT NULL, provider TEXT, model TEXT, input INTEGER, output INTEGER);
+         CREATE TABLE IF NOT EXISTS exe_seen(path TEXT PRIMARY KEY, first_seen INTEGER, last_seen INTEGER);",
     )?;
     // added with the AI agent: who ran the cleanup (app, ai, mcp); fails harmlessly once the column exists
     let _ = c.execute("ALTER TABLE cleanups ADD COLUMN source TEXT", []);
@@ -156,10 +157,35 @@ pub fn ai_usage(c: &Connection, secs: i64) -> rusqlite::Result<Vec<Value>> {
     rows.collect()
 }
 
+/// Windows executables seen running (lowercase paths): the "last use" of installed programs.
+/// Kept past the history retention, up to 400 days: a program unused for months is the point.
+pub fn touch_exes(c: &Connection, paths: &[String]) -> rusqlite::Result<()> {
+    let t = now();
+    let tx = c.unchecked_transaction()?;
+    for p in paths {
+        tx.execute(
+            "INSERT INTO exe_seen VALUES(?1, ?2, ?2) ON CONFLICT(path) DO UPDATE SET last_seen = ?2",
+            params![p, t],
+        )?;
+    }
+    tx.commit()
+}
+
+/// (path, last_seen) of every executable seen, and since when DevRes watches them.
+pub fn exes(c: &Connection) -> (Vec<(String, i64)>, Option<i64>) {
+    let list = c
+        .prepare("SELECT path, last_seen FROM exe_seen")
+        .and_then(|mut st| st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map(|r| r.flatten().collect()))
+        .unwrap_or_default();
+    let since = c.query_row("SELECT MIN(first_seen) FROM exe_seen", [], |r| r.get::<_, Option<i64>>(0)).ok().flatten();
+    (list, since)
+}
+
 pub fn prune(c: &Connection, retention_days: u32) -> rusqlite::Result<()> {
     let cutoff = now() - retention_days as i64 * 86400;
     c.execute("DELETE FROM samples WHERE ts < ?1", params![cutoff.max(now() - SAMPLE_DAYS * 86400)])?;
     c.execute("DELETE FROM activity WHERE last_seen < ?1", params![cutoff])?;
+    c.execute("DELETE FROM exe_seen WHERE last_seen < ?1", params![now() - 400 * 86400])?;
     Ok(())
 }
 
@@ -210,6 +236,21 @@ mod tests {
         assert_eq!(v[0]["label"], "new");
         assert_eq!(v[1]["gain"], 5);
         assert_eq!(v[0]["source"], "mcp");
+        drop(c);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn exes_keep_first_and_last_seen() {
+        let dir = std::env::temp_dir().join(format!("devres-exe-{}", std::process::id()));
+        let c = open(&dir).unwrap();
+        touch_exes(&c, &["c:\\a\\a.exe".into()]).unwrap();
+        c.execute("UPDATE exe_seen SET first_seen = 5, last_seen = 5", []).unwrap();
+        touch_exes(&c, &["c:\\a\\a.exe".into(), "c:\\b.exe".into()]).unwrap();
+        let (list, since) = exes(&c);
+        assert_eq!(since, Some(5));
+        assert_eq!(list.len(), 2);
+        assert!(list.iter().all(|(_, t)| *t > 5));
         drop(c);
         std::fs::remove_dir_all(dir).ok();
     }

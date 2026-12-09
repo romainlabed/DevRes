@@ -6,5 +6,8 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("--elevated-compact") {
         std::process::exit(devres_lib::elevated::run_compact(&args[2..]));
     }
+    if args.get(1).map(String::as_str) == Some("--elevated-prefetch") {
+        std::process::exit(devres_lib::elevated::run_prefetch(&args[2..]));
+    }
     devres_lib::run()
 }

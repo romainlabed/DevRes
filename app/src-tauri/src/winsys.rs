@@ -196,6 +196,19 @@ pub fn kill(sys: &mut sysinfo::System, name: &str, pid: Option<u32>) -> Result<u
     Ok(killed)
 }
 
+/// Lowercase paths of the running executables (for the installed programs' last use).
+pub fn exe_paths(sys: &mut sysinfo::System) -> Vec<String> {
+    sys.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::All,
+        true,
+        sysinfo::ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::OnlyIfNotSet),
+    );
+    let mut v: Vec<String> = sys.processes().values().filter_map(|p| p.exe()).map(|e| e.display().to_string().to_lowercase()).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

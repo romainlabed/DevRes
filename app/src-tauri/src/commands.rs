@@ -1,8 +1,9 @@
 //! Tauri commands called by the UI. Every destructive one is confirmed in the UI first.
+use std::collections::HashMap;
 
 use crate::collector::State;
 use crate::settings::Settings;
-use crate::{agent, ai, candidates, history, scan, settings, tools, wsl};
+use crate::{agent, ai, candidates, history, programs, scan, settings, tools, wsl};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -351,4 +352,75 @@ pub fn mcp_regen_token() -> String {
 #[tauri::command]
 pub fn app_version(app: AppHandle) -> String {
     app.package_info().version.to_string()
+}
+
+// ---------- installed programs ----------
+
+/// refresh = false returns the last list when there is one (fast page load).
+/// The first time, folder sizes are measured in the background and "programs-updated" carries the new list.
+#[tauri::command]
+pub async fn programs_list(app: AppHandle, refresh: bool) -> R<Value> {
+    let h = app.clone();
+    blocking(app, move |st| {
+        let c = programs::cached(st);
+        let v = if refresh || c.is_null() { programs::compute(st) } else { c };
+        if !programs::measured_once(st) && !programs::MEASURING.swap(true, Ordering::Relaxed) {
+            std::thread::spawn(move || {
+                let st = h.state::<State>();
+                let _ = programs::measure(&st, None);
+                programs::MEASURING.store(false, Ordering::Relaxed);
+                let _ = h.emit("programs-updated", programs::compute(&st));
+            });
+        }
+        Ok(v)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn program_icons() -> R<HashMap<String, crate::icons::Icon>> {
+    tauri::async_runtime::spawn_blocking(programs::icons).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn programs_measure(app: AppHandle, keys: Option<Vec<String>>) -> R<Value> {
+    blocking(app, move |st| {
+        programs::measure(st, keys)?;
+        Ok(programs::compute(st))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn programs_prefetch(app: AppHandle) -> R<Value> {
+    blocking(app, |st| {
+        programs::read_prefetch(st)?;
+        Ok(programs::compute(st))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn program_uninstall(app: AppHandle, key: String) -> R<Value> {
+    blocking(app, move |st| programs::uninstall(st, &key)).await
+}
+
+#[tauri::command]
+pub async fn program_trash_leftover(app: AppHandle, path: String) -> R<()> {
+    blocking(app, move |_| programs::trash_leftover(&path)).await
+}
+
+#[tauri::command]
+pub async fn restore_point(app: AppHandle) -> R<()> {
+    blocking(app, |_| crate::elevated::restore_point()).await
+}
+
+#[tauri::command]
+pub async fn winget_check(app: AppHandle) -> R<Vec<Value>> {
+    blocking(app, |st| programs::winget_check(st)).await
+}
+
+#[tauri::command]
+pub async fn winget_upgrade(app: AppHandle, id: String) -> R<String> {
+    blocking(app, move |st| programs::winget_upgrade(st, &id)).await
 }

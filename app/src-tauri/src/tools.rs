@@ -111,7 +111,8 @@ pub fn overview(st: &State) -> Value {
 pub fn list_cleanups(st: &State) -> Value {
     let c = candidates::compute(st);
     let strict = st.settings.read().unwrap().ai.masking != "args";
-    let items = register(st, c["items"].as_array().cloned().unwrap_or_default());
+    // uninstalling stays in the DevRes window, with its warnings: never an AI offer
+    let items = register(st, c["items"].as_array().cloned().unwrap_or_default().into_iter().filter(|o| o["action"]["type"] != "uninstall").collect());
     json!({
         "observed_days": c["observed_secs"].as_i64().unwrap_or(0) / DAY,
         "items": items.iter().take(60).map(|o| for_model(o, strict)).collect::<Vec<_>>(),
@@ -137,7 +138,7 @@ fn win_caches() -> Vec<(&'static str, PathBuf)> {
 }
 
 /// Size and newest modification time (unix secs) of a folder, junctions skipped.
-fn dir_stats(p: &Path) -> (u64, i64) {
+pub fn dir_stats(p: &Path) -> (u64, i64) {
     let (mut size, mut newest) = (0u64, 0i64);
     let mut stack = vec![p.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -454,6 +455,7 @@ pub fn exec(st: &State, a: &Value) -> R<Option<u64>> {
         "trash" => trash_path(&s("path")).map(|_| None),
         "win_kill" => kill_windows(st, &s("name"), None).map(|_| None),
         "kill" => kill_wsl(st, &s("distro"), a["pid"].as_i64().unwrap_or(0), false).map(|_| None),
+        "uninstall" => Err("uninstalling a program is only possible from the DevRes window".into()),
         t => Err(format!("unknown action {t}")),
     }
 }
