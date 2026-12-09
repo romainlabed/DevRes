@@ -793,7 +793,7 @@ dependencies = [
 
 [[package]]
 name = "devres"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "keyring",
  "rusqlite",
