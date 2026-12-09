@@ -14,7 +14,7 @@ Visite guidée enregistrée dans la vraie app (build debug, données isolées) v
    `window.__DEMO_MAP = [["regex", "remplacement"], ...];` (appliquée avec `gi` à chaque chaîne reçue du backend). Y mettre le nom d'utilisateur Windows/Linux, les noms de projets, conteneurs, volumes et dossiers privés. Ordre : chaînes longues d'abord (`ProjectDev/…/Projet` avant `ProjectDev`, `romain` avant `romai`).
 3. `powershell.exe -NoProfile -ExecutionPolicy Bypass -File E:\ProjectDev\DevRes\scripts\demo\run.ps1` : lance l'instance de test (port 9223), exécute `scripts/demo/record.mjs`, écrit les images dans `%TEMP%\devres-demo\frames`. La dernière ligne doit être `leaks: 0`.
 4. Assemblage (Pillow, par ex. venv dans le scratchpad) :
-   `python scripts/demo/build.py 1.6 15 1280 70 docs/media/tour.webp /mnt/c/Users/<user>/AppData/Local/Temp/devres-demo` → ~40 s, ~4,3 Mo.
+   `python scripts/demo/build.py 2.0 15 1280 70 docs/media/tour.webp /mnt/c/Users/<user>/AppData/Local/Temp/devres-demo` → ~44 s, ~6,4 Mo (vitesse 2.0 depuis l'ajout de la page Programmes : l'enregistrement dure ~87 s).
 5. Vérifier une planche d'images extraites du WebP (thème sombre dès la 1re image, carte des fichiers chargée, aucun nom privé), puis relire `strings` si besoin.
 
 ## Fonctionnement
