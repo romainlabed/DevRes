@@ -1,6 +1,6 @@
 import { createContext, ReactNode, useContext, useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Boxes, Cog, Gauge, HardDrive, MemoryStick, Minus, Moon, BrushCleaning, Sliders, Square, Sun, X } from "lucide-react";
+import { AppWindow, Boxes, Cog, Gauge, HardDrive, MemoryStick, Minus, Moon, BrushCleaning, Sliders, Square, Sun, X } from "lucide-react";
 import { call, Settings, setFormatLang, Snapshot, useSnapshot } from "./api";
 import { LangContext, translate } from "./i18n";
 import { UiProvider } from "./ui";
@@ -8,6 +8,7 @@ import Overview from "./pages/Overview";
 import Memory from "./pages/Memory";
 import Docker from "./pages/Docker";
 import Storage from "./pages/Storage";
+import Programs from "./pages/Programs";
 import Candidates from "./pages/Candidates";
 import WslSettings from "./pages/WslSettings";
 import AiPanel from "./AiPanel";
@@ -20,7 +21,7 @@ export const useSettings = () => useContext(SCtx);
 const SnapCtx = createContext<Snapshot | null>(null);
 export const useSnap = () => useContext(SnapCtx);
 
-export type Page = "overview" | "memory" | "docker" | "storage" | "candidates" | "wsl" | "settings";
+export type Page = "overview" | "memory" | "docker" | "storage" | "programs" | "candidates" | "wsl" | "settings";
 const NavCtx = createContext<(p: Page) => void>(() => {});
 export const useNav = () => useContext(NavCtx);
 
@@ -72,13 +73,14 @@ export default function App() {
     ["memory", "Mémoire", <MemoryStick size={18} />],
     ["docker", "Docker", <Boxes size={18} />],
     ["storage", "Stockage", <HardDrive size={18} />],
+    ["programs", "Programmes", <AppWindow size={18} />],
   ];
   const nav2: [Page, string, ReactNode][] = [
     ["candidates", "Nettoyage", <BrushCleaning size={18} />],
     ["wsl", "Réglages WSL", <Sliders size={18} />],
   ];
   const Pages: Record<Page, () => ReactNode> = {
-    overview: Overview, memory: Memory, docker: Docker, storage: Storage,
+    overview: Overview, memory: Memory, docker: Docker, storage: Storage, programs: Programs,
     candidates: Candidates, wsl: WslSettings, settings: SettingsPage,
   };
   const Current = Pages[page];

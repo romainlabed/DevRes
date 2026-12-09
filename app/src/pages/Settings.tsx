@@ -1,13 +1,13 @@
 import { ReactNode, useEffect, useState } from "react";
 import { check, Update } from "@tauri-apps/plugin-updater";
-import { Bell, Cog, Cpu, Sparkles, Download, HardDrive, Monitor, Moon, Palette, Plug, Sun, EyeOff } from "lucide-react";
+import { AppWindow, Bell, Cog, Cpu, Sparkles, Download, HardDrive, Monitor, Moon, Palette, Plug, Sun, EyeOff, ShieldAlert, PackageX, BrushCleaning, Wrench } from "lucide-react";
 import { Settings as S } from "../api";
 import { useSettings, useSnap } from "../App";
 import { useT } from "../i18n";
 import { BusyIcon, Card, PillMenu, RangeField, Seg, Setting, Switch, useRunner } from "../ui";
 import { AiProviderCard, AiRightsCard, AiUsageCard, McpCard } from "./Ai";
 
-type Tab = "appearance" | "general" | "modules" | "storage" | "alerts" | "ai" | "integration" | "updates";
+type Tab = "appearance" | "general" | "modules" | "storage" | "programs" | "alerts" | "ai" | "integration" | "updates";
 
 // the tab lives in location.hash so other screens can open one (e.g. "#ai" from the AI panel)
 const fromHash = () => (location.hash.slice(1) || "appearance") as Tab;
@@ -27,6 +27,7 @@ export default function Settings() {
   const [excl, setExcl] = useState(s.exclusions.join("\n"));
   const mod = (p: Partial<S["modules"]>) => update({ modules: { ...s.modules, ...p } });
   const al = (p: Partial<S["alerts"]>) => update({ alerts: { ...s.alerts, ...p } });
+  const pr = (p: Partial<S["programs"]>) => update({ programs: { ...s.programs, ...p } });
   const volumes = snap?.storage?.volumes ?? [];
 
   const sections: [Tab, string, string, ReactNode, ReactNode][] = [
@@ -58,6 +59,7 @@ export default function Settings() {
         <Setting title={t("Mémoire WSL")}><Switch checked={s.modules.ram_wsl} onChange={(v) => mod({ ram_wsl: v })} /></Setting>
         <Setting title={t("Docker (conteneurs, images, volumes)")}><Switch checked={s.modules.docker} onChange={(v) => mod({ docker: v })} /></Setting>
         <Setting title={t("Stockage (volumes, disques virtuels, analyses)")}><Switch checked={s.modules.storage} onChange={(v) => mod({ storage: v })} /></Setting>
+        <Setting title={t("Programmes installés (dernière utilisation, désinstallation)")}><Switch checked={s.modules.programs} onChange={(v) => mod({ programs: v })} /></Setting>
       </Card>
     )],
     ["storage", t("Stockage"), t("Analyses de disque et suggestions de nettoyage masquées."), <HardDrive size={17} />, (<>
@@ -89,6 +91,32 @@ export default function Settings() {
             ))}
           </div>
         )}
+      </Card>
+    </>)],
+    ["programs", t("Programmes"), t("Affichage, sécurité de la désinstallation, suggestions et extras de la page Programmes."), <AppWindow size={17} />, (<>
+      <Card title={t("Affichage et sécurité")} icon={<ShieldAlert size={16} />}>
+        <Setting title={t("Afficher les mises à jour et composants système")} desc={t("Masqués par défaut : ils ne se désinstallent pas seuls.")}><Switch checked={s.programs.show_system} onChange={(v) => pr({ show_system: v })} /></Setting>
+        <Setting title={t("Autoriser la désinstallation des composants critiques")} desc={t("Système, pilotes, WSL avec des distributions, WebView2. Les avertissements restent affichés.")}><Switch checked={s.programs.allow_critical} onChange={(v) => pr({ allow_critical: v })} /></Setting>
+        <Setting title={t("Alerte « utilisé récemment » en dessous de")}><RangeField value={s.programs.recent_days} min={1} max={60} def={7} onChange={(v) => pr({ recent_days: v })} unit={t("jours")} /></Setting>
+        <Setting title={t("Lire le Prefetch de Windows")} desc={t("Dernière exécution plus complète ; demande les droits administrateur à chaque lecture.")}><Switch checked={s.programs.prefetch} onChange={(v) => pr({ prefetch: v })} /></Setting>
+      </Card>
+      <Card title={t("Désinstallation")} icon={<PackageX size={16} />}>
+        <Setting title={t("Silencieuse quand c'est possible")} desc={t("Sinon, le désinstalleur de l'éditeur s'ouvre et vous guide (recommandé).")}><Switch checked={s.programs.quiet} onChange={(v) => pr({ quiet: v })} /></Setting>
+        <Setting title={t("Point de restauration avant une désinstallation groupée")} desc={t("Windows en crée au plus un par 24 h.")}><Switch checked={s.programs.restore_point} onChange={(v) => pr({ restore_point: v })} /></Setting>
+        <Setting title={t("Proposer de mettre les restes à la Corbeille")} desc={t("Dossiers d'installation et AppData restés après la désinstallation.")}><Switch checked={s.programs.leftovers} onChange={(v) => pr({ leftovers: v })} /></Setting>
+      </Card>
+      <Card title={t("Suggestions de nettoyage")} icon={<BrushCleaning size={16} />}>
+        <Setting title={t("Proposer les programmes inutilisés")} desc={t("Dans Nettoyage, groupe Avancé. Jamais les composants partagés ni ceux dont d'autres dépendent.")}><Switch checked={s.programs.candidates} onChange={(v) => pr({ candidates: v })} /></Setting>
+        <Setting title={t("Inutilisé depuis")}><RangeField value={s.programs.idle_days} min={7} max={365} def={90} onChange={(v) => pr({ idle_days: v })} unit={t("jours")} /></Setting>
+        <Setting title={t("Taille minimale")}><RangeField value={s.programs.min_size_gb} min={0.1} max={20} step={0.1} def={1} onChange={(v) => pr({ min_size_gb: Math.round(v * 10) / 10 })} unit={t("Go")} /></Setting>
+      </Card>
+      <Card title={t("Extras")} icon={<Wrench size={16} />}>
+        <Setting title={t("Toolchains en plusieurs versions")} desc={t("JDK, SDK .NET, Python, Node.js, Unity, Visual Studio, SDK Android.")}><Switch checked={s.programs.toolchains} onChange={(v) => pr({ toolchains: v })} /></Setting>
+        <Setting title={t("Envoyer la liste des programmes à l'IA")} desc={t("Noms, tailles, dates : l'assistant peut recommander quoi désinstaller, jamais le faire.")}><Switch checked={s.programs.ai} onChange={(v) => pr({ ai: v })} /></Setting>
+        <Setting title={t("Mises à jour avec winget")}><Switch checked={s.programs.winget} onChange={(v) => pr({ winget: v })} /></Setting>
+        <Setting title={t("Vérification des mises à jour")}>
+          <Seg value={s.programs.winget_every} onChange={(v) => pr({ winget_every: v })} options={[["manual", t("Manuelle")], ["daily", t("Quotidienne")], ["weekly", t("Hebdomadaire")]]} />
+        </Setting>
       </Card>
     </>)],
     ["alerts", t("Alertes"), t("Notifications Windows quand un seuil est dépassé."), <Bell size={17} />, (

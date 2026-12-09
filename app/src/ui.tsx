@@ -1,6 +1,7 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { AlertTriangle, ArrowRight, Check, CheckCircle2, ChevronDown, Loader2, Minus, Plus, RotateCcw, Wand2, XCircle } from "lucide-react";
-import { bytes, bytesParts } from "./api";
+import { AlertTriangle, ArrowRight, Check, CheckCircle2, ChevronDown, ChevronRight, Loader2, Minus, Plus, RotateCcw, Wand2, XCircle } from "lucide-react";
+import { ResponsiveContainer, Treemap as RTreemap } from "recharts";
+import { bytes, bytesParts, TreeNode } from "./api";
 import { useT } from "./i18n";
 
 export function Card({ title, sub, icon, right, children, flush, className = "" }: {
@@ -89,7 +90,8 @@ export function Setting({ title, desc, children }: { title: ReactNode; desc?: Re
 
 // ---------- confirm + toasts + action runner ----------
 
-type ConfirmOpts = { title: string; body?: ReactNode; steps?: ReactNode[]; danger?: boolean; confirm?: string };
+/** ack: a checkbox the user must tick before the confirm button works (serious warnings). */
+type ConfirmOpts = { title: string; body?: ReactNode; steps?: ReactNode[]; danger?: boolean; confirm?: string; ack?: string };
 type Toast = { id: number; ok: boolean; text: string };
 type Ctx = { confirm: (o: ConfirmOpts) => Promise<boolean>; toast: (ok: boolean, text: string) => void };
 const UiCtx = createContext<Ctx>(null!);
@@ -98,7 +100,8 @@ export function UiProvider({ children }: { children: ReactNode }) {
   const t = useT();
   const [dlg, setDlg] = useState<(ConfirmOpts & { resolve: (v: boolean) => void }) | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const confirm = useCallback((o: ConfirmOpts) => new Promise<boolean>((resolve) => setDlg({ ...o, resolve })), []);
+  const [acked, setAcked] = useState(false);
+  const confirm = useCallback((o: ConfirmOpts) => new Promise<boolean>((resolve) => { setAcked(false); setDlg({ ...o, resolve }); }), []);
   const toast = useCallback((ok: boolean, text: string) => {
     const id = Date.now() + Math.random();
     setToasts((ts) => [...ts, { id, ok, text }]);
@@ -112,11 +115,12 @@ export function UiProvider({ children }: { children: ReactNode }) {
         <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && close(false)} onKeyDown={(e) => e.key === "Escape" && close(false)}>
           <div className="modal" role="dialog" aria-modal="true">
             <h3>{dlg.danger && <AlertTriangle size={20} color="var(--bad)" />}{dlg.title}</h3>
-            {dlg.body && <p>{dlg.body}</p>}
+            {dlg.body && <div className="modal-body">{dlg.body}</div>}
             {dlg.steps && dlg.steps.length > 0 && <ul>{dlg.steps.map((s, i) => <li key={i}>{s}</li>)}</ul>}
+            {dlg.ack && <label className="modal-ack"><input type="checkbox" checked={acked} onChange={(e) => setAcked(e.target.checked)} />{dlg.ack}</label>}
             <div className="foot">
-              <button className="btn ghost" onClick={() => close(false)}>{t("Annuler")}</button>
-              <button autoFocus className={`btn ${dlg.danger ? "danger solid" : "primary"}`} onClick={() => close(true)}>{dlg.confirm ?? t("Confirmer")}</button>
+              <button autoFocus={!!dlg.ack} className="btn ghost" onClick={() => close(false)}>{t("Annuler")}</button>
+              <button autoFocus={!dlg.ack} disabled={!!dlg.ack && !acked} className={`btn ${dlg.danger ? "danger solid" : "primary"}`} onClick={() => close(true)}>{dlg.confirm ?? t("Confirmer")}</button>
             </div>
           </div>
         </div>
@@ -163,6 +167,120 @@ export function useRunner() {
 
 export function BusyIcon({ on, icon }: { on: boolean; icon: ReactNode }) {
   return on ? <Loader2 size={15} className="spin" /> : <>{icon}</>;
+}
+
+// ---------- treemap with drill-down ----------
+
+// one hue: area already encodes size; cycling hues would imply categories
+
+/** Words of `s` in at most `max` lines of `n` characters, the last one cut with "…". */
+function wrap(s: string, n: number, max: number): string[] {
+  const lines: string[] = [];
+  let cur = "";
+  for (const w of s.split(/\s+/)) {
+    const next = cur ? `${cur} ${w}` : w;
+    if (next.length <= n) cur = next;
+    else { if (cur) lines.push(cur); cur = w; }
+  }
+  if (cur) lines.push(cur);
+  const out = lines.slice(0, max);
+  const last = out.length - 1;
+  if (lines.length > max || out[last].length > n) out[last] = out[last].slice(0, Math.max(1, n - 1)) + "…";
+  return out;
+}
+
+function Cell(props: any) {
+  const { x, y, width, height, name, size, depth, index, onPick, root, color, sub, icon } = props;
+  if (depth !== 1 || width < 2 || height < 2) return null;
+  const fill = color ?? "var(--s1)";
+  const label = String(name);
+  const txt = { fill: "#fff", style: { pointerEvents: "none" as const } };
+  const sizeLine = `${bytes(size)}${root?.size ? ` · ${Math.round((size / root.size) * 100)} %` : ""}`;
+  const chars = (w: number, px: number) => Math.floor(w / px);
+  // layouts, best first: logo beside the name; logo above the name (when the name does not fit beside it); text only; logo only
+  const side = icon && width > 110 && height > 44 && label.length <= chars(width - 52, 7.4);
+  const stack = icon && !side && width > 64 && height > 96;
+  const big = !side && !stack && width > 70 && height > 34;
+  const small = !side && !stack && !big && width > 44 && height > 20 && !icon;
+  const tiny = icon && !side && !stack && !big && width > 22 && height > 22;
+  const L = stack ? Math.min(34, width - 20) : 28;
+  let body: ReactNode = null;
+  if (side) {
+    body = (
+      <>
+        <image href={icon} x={x + 10} y={y + 10} width={L} height={L} {...txt} />
+        <text x={x + 48} y={y + 22} {...txt} fontSize={12.5} fontWeight={600}>{label}</text>
+        <text x={x + 48} y={y + 38} {...txt} fill="rgba(255,255,255,.85)" fontSize={11.5}>{sizeLine}</text>
+        {sub && height > 62 && <text x={x + 10} y={y + 58} {...txt} fill="rgba(255,255,255,.7)" fontSize={11}>{wrap(String(sub), chars(width - 20, 6.4), 1)[0]}</text>}
+      </>
+    );
+  } else if (stack) {
+    const lines = wrap(label, chars(width - 20, 7.4), height > 130 ? 2 : 1);
+    let ty = y + 12 + L + 18;
+    body = (
+      <>
+        <image href={icon} x={x + 10} y={y + 12} width={L} height={L} {...txt} />
+        {lines.map((l, i) => <text key={i} x={x + 10} y={ty + i * 16} {...txt} fontSize={12.5} fontWeight={600}>{l}</text>)}
+        <text x={x + 10} y={(ty += lines.length * 16)} {...txt} fill="rgba(255,255,255,.85)" fontSize={11.5}>{width > 100 ? sizeLine : bytes(size)}</text>
+        {sub && ty + 16 < y + height - 6 && <text x={x + 10} y={ty + 16} {...txt} fill="rgba(255,255,255,.7)" fontSize={11}>{wrap(String(sub), chars(width - 20, 6.4), 1)[0]}</text>}
+      </>
+    );
+  } else if (big) {
+    body = (
+      <>
+        <text x={x + 10} y={y + 20} {...txt} fontSize={12.5} fontWeight={600}>{wrap(label, chars(width - 20, 7.4), 1)[0]}</text>
+        <text x={x + 10} y={y + 36} {...txt} fill="rgba(255,255,255,.85)" fontSize={11.5}>{sizeLine}</text>
+        {sub && height > 58 && <text x={x + 10} y={y + 52} {...txt} fill="rgba(255,255,255,.7)" fontSize={11}>{wrap(String(sub), chars(width - 20, 6.4), 1)[0]}</text>}
+      </>
+    );
+  } else if (tiny) {
+    const t = Math.min(22, width - 8, height - 8);
+    body = <image href={icon} x={x + (width - t) / 2} y={y + (height - t) / 2} width={t} height={t} {...txt} />;
+  } else if (small) {
+    body = <text x={x + 7} y={y + 15} {...txt} fontSize={10.5} fontWeight={600}>{wrap(label, chars(width - 12, 6.4), 1)[0]}</text>;
+  }
+  return (
+    <g className="tm-cell" onClick={() => onPick(index)}>
+      <rect x={x + 1} y={y + 1} width={Math.max(0, width - 2)} height={Math.max(0, height - 2)} rx={6} fill={fill} />
+      {body}
+      <title>{`${name} — ${bytes(size)}${sub ? ` · ${sub}` : ""}`}</title>
+    </g>
+  );
+}
+
+export function TreemapView({ root, onLeaf, height = 380 }: { root: TreeNode; onLeaf?: (n: TreeNode) => void; height?: number }) {
+  const t = useT();
+  const [trail, setTrail] = useState<TreeNode[]>([root]);
+  const cur = trail[trail.length - 1] ?? root;
+  if (trail[0] !== root) setTrail([root]);
+  const data = (cur.children ?? []).filter((c) => c.size > 0).map((c) => ({ ...c, children: undefined, node: c }));
+  const pick = (i: number) => {
+    const n: TreeNode | undefined = data[i]?.node;
+    if (n?.children?.length) setTrail([...trail, n]);
+    else if (n) onLeaf?.(n);
+  };
+  return (
+    <div>
+      <div className="crumbs">
+        {trail.map((n, i) => (
+          <span key={i} className="row" style={{ gap: 4 }}>
+            {i > 0 && <ChevronRight size={13} />}
+            {i < trail.length - 1 ? <button onClick={() => setTrail(trail.slice(0, i + 1))}>{n.name}</button> : <b>{n.name}</b>}
+          </span>
+        ))}
+        <span className="muted" style={{ marginLeft: "auto" }}>{bytes(cur.size)}</span>
+      </div>
+      {data.length === 0 ? (
+        <div className="empty">{t("Rien dans cette catégorie.")}</div>
+      ) : (
+        <div style={{ height }}>
+          <ResponsiveContainer>
+            <RTreemap data={data} dataKey="size" isAnimationActive={false} content={<Cell onPick={pick} root={cur} />} />
+          </ResponsiveContainer>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function ChartTip({ active, payload, label, fmt }: any) {

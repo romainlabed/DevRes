@@ -5,6 +5,7 @@ import { useSettings } from "../App";
 import { useT } from "../i18n";
 import { BusyIcon, Card, Empty, Seg, Stat, useRunner } from "../ui";
 import { useCandidates } from "./Overview";
+import { useUninstall } from "./Programs";
 
 export const KIND: Record<string, [string, ReactNode]> = {
   wsl_cache: ["Cache WSL", <MemoryStick size={17} />],
@@ -20,6 +21,8 @@ export const KIND: Record<string, [string, ReactNode]> = {
   duplicate: ["Doublon", <Copy size={17} />],
   win_app: ["App Windows inactive", <AppWindow size={17} />],
   wsl_proc: ["Processus WSL", <Cpu size={17} />],
+  program: ["Programme inutilisé", <AppWindow size={17} />],
+  android_sdk: ["SDK Android", <FolderX size={17} />],
 };
 
 // age comes from the creation date, not from observed inactivity
@@ -29,6 +32,7 @@ const CREATED = ["image", "volume"];
 export function useActionRunner() {
   const t = useT();
   const { run, busy } = useRunner();
+  const uninstall = useUninstall();
   /** Runs an action without asking (batch cleanup confirms once for all). */
   const perform = (a: Action): Promise<unknown> =>
     a.type === "drop_caches" ? call("drop_caches", { level: 3 })
@@ -40,6 +44,7 @@ export function useActionRunner() {
     : a.type === "fstrim" ? call("fstrim", { distro: a.distro })
     : a.type === "win_kill" ? call("kill_windows", { name: a.name })
     : a.type === "kill" ? call("kill_process", { distro: a.distro, pid: a.pid, force: false })
+    : a.type === "uninstall" ? call("program_uninstall", { key: a.key })
     : call("clean_path", { distro: a.distro, path: a.path });
   const exec = (key: string, a: Action, label: string, onDone?: () => void) => {
     const mk = (title: string, body: string, danger = true, steps?: string[]) => ({ title, body, danger, steps });
@@ -97,6 +102,9 @@ export function useActionRunner() {
         });
       case "fstrim":
         return run(key, () => call("fstrim", { distro: a.distro }), { done: () => { onDone?.(); } });
+      case "uninstall":
+        // full warnings of the Programs page; the gain is logged by the backend
+        return uninstall.fromKey(a.key, () => onDone?.());
     }
   };
   const buttonLabel = (a: Action) =>
@@ -108,6 +116,7 @@ export function useActionRunner() {
     : a.type === "trash" ? t("Corbeille")
     : a.type === "win_kill" ? t("Fermer")
     : a.type === "kill" ? t("Tuer")
+    : a.type === "uninstall" ? t("Désinstaller")
     : t("Nettoyer");
   return { exec, perform, busy, buttonLabel };
 }
@@ -117,7 +126,7 @@ type Risk = "safe" | "check" | "advanced";
 const RISK: Record<string, Risk> = {
   wsl_cache: "safe", build_cache: "safe", dev_cache: "safe", container: "safe",
   image: "check", volume: "check", container_stopped: "check",
-  vhdx: "advanced", service: "advanced", win_app: "advanced", wsl_proc: "advanced",
+  vhdx: "advanced", service: "advanced", win_app: "advanced", wsl_proc: "advanced", program: "advanced",
 };
 const riskOf = (c: Candidate): Risk => RISK[c.kind] ?? "check";
 
@@ -132,13 +141,14 @@ const WHY: Record<string, [string, string, string]> = {
   container_stopped: ["Conteneur arrêté qui garde sa couche de fichiers.", "Il est arrêté depuis longtemps.", "Les fichiers modifiés dans le conteneur sont perdus ; l'image reste."],
   vhdx: ["Disque virtuel WSL ou Docker qui ne rend pas la place libérée à Windows.", "Il occupe plus sur le disque Windows que ce qu'il contient.", "Rien : la distribution est arrêtée pendant l'opération."],
   win_app: ["Application Windows ouverte, souvent en arrière-plan (lanceur, outil de mise à jour, icône de la barre des tâches).", "Elle garde sa RAM sans avoir utilisé le processeur depuis plus d'un jour.", "L'application se ferme ; le travail non enregistré est perdu. Elle peut se relancer au prochain démarrage."],
+  program: ["Programme Windows installé, volumineux.", "Personne ne l'a lancé depuis longtemps (seuils réglables dans Paramètres › Programmes).", "Il faudra le réinstaller pour s'en resservir ; ses réglages peuvent être perdus."],
   service: ["Service systemd d'une distribution qui tourne en permanence.", "Il consomme de la RAM sans activité observée.", "Le service s'arrête jusqu'au prochain démarrage de la distribution."],
 };
 
 const GROUPS: { risk: Risk; title: string; sub: string; icon: ReactNode; batch: boolean }[] = [
   { risk: "safe", title: "Sans risque", sub: "Se recrée tout seul ou se relance en un clic.", icon: <ShieldCheck size={16} />, batch: true },
   { risk: "check", title: "À vérifier", sub: "Supprime des éléments Docker : regardez la liste avant.", icon: <ShieldAlert size={16} />, batch: true },
-  { risk: "advanced", title: "Avancé", sub: "Agit sur les disques virtuels ou les services : un élément à la fois.", icon: <Wrench size={16} />, batch: false },
+  { risk: "advanced", title: "Avancé", sub: "Agit sur les disques virtuels, les services ou les programmes : un élément à la fois.", icon: <Wrench size={16} />, batch: false },
 ];
 
 export function CandidateRow({ c, onDone, checked, onCheck }: { c: Candidate; onDone: () => void; checked?: boolean; onCheck?: (v: boolean) => void }) {
@@ -149,7 +159,7 @@ export function CandidateRow({ c, onDone, checked, onCheck }: { c: Candidate; on
   const [label, icon] = KIND[c.kind] ?? [c.kind, <Scissors size={17} />];
   const danger = c.action.type !== "drop_caches" && c.action.type !== "sparse" && !(c.action.type === "docker" && c.action.op === "stop");
   const why = WHY[c.kind];
-  const done = () => { call("log_cleanup", { kind: c.kind, label: c.label, gain: c.gain }); onDone(); };
+  const done = () => { if (c.action.type !== "uninstall") call("log_cleanup", { kind: c.kind, label: c.label, gain: c.gain }); onDone(); };
   return (
     <div className={`cl-row ${open ? "open" : ""}`}>
       <div className="li">

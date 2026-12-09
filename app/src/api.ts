@@ -39,7 +39,7 @@ export type Settings = {
   start_minimized: boolean;
   interval_fg_ms: number;
   interval_bg_ms: number;
-  modules: { ram_windows: boolean; ram_wsl: boolean; docker: boolean; storage: boolean };
+  modules: { ram_windows: boolean; ram_wsl: boolean; docker: boolean; storage: boolean; programs: boolean };
   scan_modes: Record<string, string>;
   scan_every_hours: number;
   exclusions: string[];
@@ -50,8 +50,31 @@ export type Settings = {
     autonomy: Autonomy; confirm: Partial<Record<Sensitive, boolean>>;
   };
   mcp: { enabled: boolean; port: number; actions: boolean };
+  programs: ProgramsCfg;
   ignored: string[];
 };
+export type ProgramsCfg = {
+  show_system: boolean; allow_critical: boolean; prefetch: boolean; candidates: boolean; idle_days: number; min_size_gb: number;
+  recent_days: number; toolchains: boolean; ai: boolean; winget: boolean; winget_every: "manual" | "daily" | "weekly";
+  quiet: boolean; restore_point: boolean; leftovers: boolean;
+};
+export type Risk = "ok" | "info" | "warn" | "danger" | "critical";
+export type Reason = { level: Risk; code: string; n: unknown };
+export type Program = {
+  key: string; name: string; publisher: string; version: string; source: "win32" | "store"; scope: "machine" | "user";
+  installed: number | null; installed_src: "registry" | "key" | "store"; estimated: number; location: string | null;
+  uninstall: string | null; quiet: string | null; msi: string | null; system: boolean; no_remove: boolean; update: boolean;
+  parent: string | null; family: string | null; framework: boolean;
+  size: number; size_measured: boolean; last_used: number | null; last_used_src: "devres" | "userassist" | "prefetch" | null;
+  used_by: { key: string; name: string; strict: boolean; why: string }[]; depends_on: { key: string; name: string }[];
+  runtime: string | null; toolchain: string | null; hidden: boolean; blocked: boolean; risk: Risk; reasons: Reason[];
+};
+export type Toolchain = { family: string; keep: string; extra: number; items: { key: string; name: string; version: string; size: number; last_used: number | null; risk: Risk }[] };
+export type ProgramsList = {
+  ts: number; items: Program[]; since: number | null; toolchains: Toolchain[]; prefetch_ts: number | null; userassist: boolean;
+  android: { kind: string; name: string; path: string; size: number; mtime: number }[];
+};
+export type WingetUpdate = { name: string; id: string; version: string; available: string };
 export type Autonomy = "ask" | "safe" | "all";
 export type Sensitive = "wsl_stop" | "docker_volume" | "duplicates";
 export type Action =
@@ -64,14 +87,15 @@ export type Action =
   | { type: "trash"; path: string; duplicate?: boolean }
   | { type: "fstrim"; distro: string }
   | { type: "win_kill"; name: string }
-  | { type: "kill"; distro: string; pid: number };
+  | { type: "kill"; distro: string; pid: number }
+  | { type: "uninstall"; key: string };
 export type Candidate = { id: string; kind: string; resource: "ram" | "disk"; label: string; detail: string; gain: number; idle_secs: number | null; action: Action };
 /** A suggestion the assistant put in its plan (Candidate + policy). */
 export type Offer = Candidate & { level: "safe" | "risky" | "sensitive"; category: Sensitive | "unknown" | null; confirm: boolean; reason?: string };
 export type AiEvent = { type: "text"; text: string } | { type: "tool"; name: string } | { type: "plan"; summary: string; items: Offer[] };
 export type ExecResult = { id: string; label?: string; ok: boolean; error?: string; estimated?: number; measured?: number | null };
 export type Cleanup = { ts: number; kind: string; label: string; gain: number; source: "app" | "ai" | "mcp" };
-export type TreeNode = { name: string; path: string | null; size: number; dir?: boolean; children?: TreeNode[] };
+export type TreeNode = { name: string; path: string | null; size: number; dir?: boolean; children?: TreeNode[]; color?: string; sub?: string; icon?: string };
 export type Sample = { ts: number; win_used: number; win_total: number; standby: number; compressed: number; wsl_real: number; wsl_cache: number; docker_mem: number };
 
 // Hook for the README recordings (scripts/demo): the capture script defines it to anonymize paths and names. Never set by the app.
@@ -132,6 +156,11 @@ export function duration(secs: number | null | undefined): string {
 export function ago(ts: number | null | undefined): string {
   if (!ts) return "—";
   return duration(Date.now() / 1000 - ts);
+}
+
+export function date(ts: number | null | undefined): string {
+  if (!ts) return "—";
+  return new Date(ts * 1000).toLocaleDateString(LANG === "fr" ? "fr-FR" : "en-US", { day: "numeric", month: "short", year: "numeric" });
 }
 
 export const pct = (a: number, b: number) => (b > 0 ? Math.min(100, Math.max(0, (a / b) * 100)) : 0);

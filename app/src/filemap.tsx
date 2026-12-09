@@ -29,7 +29,7 @@ const typeOf = (n: TreeNode) => {
 };
 
 // OKLCH hues of the dataviz categorical slots, in their fixed order (blue, orange, aqua, yellow, magenta, green, violet, red)
-const HUES = [255, 45, 175, 80, 350, 145, 290, 25];
+export const HUES = [255, 45, 175, 80, 350, 145, 290, 25];
 const MAX_GROUPS = HUES.length;
 
 type Box = { n: TreeNode; x: number; y: number; w: number; h: number; anc: TreeNode[]; g: number; level: number };
