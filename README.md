@@ -17,7 +17,8 @@ Tableau de bord RAM et stockage pour Windows, WSL et Docker. Il montre ce qui co
   - tuer un processus ;
   - mode sparse, `fstrim`, compactage diskpart (avec UAC) ;
   - Corbeille côté Windows.
-- **Assistant IA** (facultatif) : Claude, OpenAI ou Ollama en local. Les données envoyées sont masquées et visibles avant l'envoi. L'IA ne déclenche jamais d'action.
+- **Assistant IA** (facultatif) : un bouton en bas à droite ouvre un panneau. L'IA (Claude, OpenAI ou Ollama en local) analyse la RAM, les caches de dev inutilisés, Docker et les doublons, puis propose un plan que vous acceptez en tout ou en partie. Trois niveaux de droits (tout demander, sûr en auto, tout en auto) ; les actions sensibles (volumes Docker, doublons, arrêt de WSL) demandent toujours, sauf si vous le désactivez. Données masquées et visibles avant l'envoi.
+- **Serveur MCP** (facultatif) : branchez DevRes à Claude Code ou à un autre agent de code (`Paramètres → Serveur MCP`, commande `claude mcp add` à copier) pour une analyse rapide ou vider les caches inutilisés depuis une session de code.
 - **Interface** : thème clair, sombre ou système ; français et anglais ; icône dans la barre des tâches, alertes, démarrage avec Windows. Tout est configurable.
 
 ## Installation

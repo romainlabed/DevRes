@@ -49,7 +49,7 @@ Tableau de bord RAM + stockage pour Windows, WSL et Docker. Open source, distrib
 
 ## Écrans
 
-Vue d'ensemble · RAM/WSL · Docker · Stockage · Candidats · Réglages WSL · IA · Paramètres.
+Vue d'ensemble · RAM/WSL · Docker · Stockage · Candidats · Réglages WSL · Paramètres. L'assistant IA est un panneau latéral ouvert par un bouton flottant (bas droite), présent sur toutes les pages.
 
 ## Paramètres
 
@@ -62,7 +62,20 @@ Mode de collecte (fond / fenêtre ouverte), modules on/off, fréquences, mode pa
 
 ## IA
 
-Trait `Provider`, instantané masqué → recommandations JSON. Claude : HTTP direct, `claude-opus-5-5`, thinking adaptatif, effort bas, `fallbacks: "default"` + beta `server-side-fallback-2026-07-01`, gestion de `stop_reason: "refusal"`. OpenAI, Ollama (local, sans clé). Clés dans le Gestionnaire d'identifiants Windows. Aperçu de l'envoi. Jamais d'action automatique.
+Agent avec outils (`ai.rs`), Claude / OpenAI / Ollama, HTTP direct, clés dans le Gestionnaire d'identifiants Windows, masquage strict par défaut (pas de chemin Windows complet envoyé).
+
+- Registre commun (`tools.rs`) pour le panneau et le MCP. Outils de lecture : `overview`, `list_cleanups`, `find_dev_caches` (WSL + caches Windows npm/pip/yarn/go/gradle/maven/nuget/cargo, seuil d'inactivité), `find_duplicates` (taille → 64 Ko → contenu ; AppData, dossiers cachés et node_modules exclus ; la copie la plus ancienne est gardée).
+- L'IA ne lance rien elle-même : `propose_plan` cite des **ids d'offres** trouvées par DevRes (jamais un chemin ni une commande). Le panneau exécute selon les droits.
+- Niveaux d'action : sûr (se recrée), à vérifier (arrêt/suppression), sensible (`wsl_stop` compactage/sparse, `docker_volume`, `duplicates`).
+- Droits : Tout demander / Sûr en auto / Tout en auto. Chaque catégorie sensible a un interrupteur « toujours demander » (activé par défaut, avertissement de perte de données à la désactivation).
+- Fichiers Windows → Corbeille ; caches de distro → suppression (ils se reconstruisent).
+- Journal : table `cleanups` avec la source (app, ai, mcp) et le gain mesuré quand l'action le donne.
+- Consommation : table `ai_usage` (tokens entrée/sortie de chaque appel, par fournisseur et modèle, enregistrés dès l'appel payé, même si le tour échoue ensuite ; non purgée par la rétention). Coût estimé côté front avec les tarifs du catalogue de modèles ; le solde de crédits n'est pas accessible avec une clé API standard.
+- Claude : historique en ajout seul (blocs thinking renvoyés tels quels), tous les `tool_result` dans un seul message, `fallbacks: "default"` sur les modèles qui l'acceptent, gestion de `refusal`.
+
+## MCP
+
+Serveur Streamable HTTP dans l'app (`mcp.rs`), `127.0.0.1:<port>` (28417 par défaut, sous la plage éphémère Linux que le mode mirrored réserve aussi côté Windows), jeton Bearer dans le Gestionnaire d'identifiants, contrôle Host/Origin. Joignable depuis WSL en `networkingMode=mirrored`. Mêmes outils de lecture + `execute_actions` (désactivable). Le client valide ses appels ; les actions sensibles passent par l'élicitation MCP (refusées si le client ne la gère pas) ; l'arrêt / compactage de WSL est refusé via MCP.
 
 ## Distribution
 
@@ -79,7 +92,7 @@ Repo public (MIT), CI GitHub Actions Windows, `tauri-plugin-updater` signé, man
 | 4 | Historique SQLite, inactivité, Candidats |
 | 5 | Actions RAM + `.wslconfig` |
 | 6 | Actions stockage |
-| 7 | IA multi-fournisseurs |
+| 7 | IA multi-fournisseurs, puis agent avec outils, panneau latéral, droits et serveur MCP |
 | 8 | Tray, alertes, démarrage auto, modes de collecte |
 | 9 | Installeur, updater, winget |
 
