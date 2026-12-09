@@ -41,6 +41,14 @@ for (const theme of (process.env.SHOTS_THEMES ?? "dark,light").split(",")) {
       writeFileSync(file.replace(/\.png$/, "-bottom.png"), Buffer.from(s2.result.data, "base64"));
       await evalJs("document.querySelector('.main').scrollTo(0, 0)");
     }
+    const tabs = process.env.SHOTS_TABS; // CSS selector of in-page tabs (e.g. ".settings-nav .nav"): one capture per tab
+    const nt = tabs ? await evalJs(`document.querySelectorAll(${JSON.stringify(tabs)}).length`) : 0;
+    for (let j = 0; j < nt; j++) {
+      const label = await evalJs(`(() => { const b = document.querySelectorAll(${JSON.stringify(tabs)})[${j}]; b.click(); return b.innerText.trim(); })()`);
+      await sleep(700);
+      const s3 = await send("Page.captureScreenshot", { format: "png" });
+      writeFileSync(file.replace(/\.png$/, `-${j}-${label.replace(/[^\w]+/g, "_")}.png`), Buffer.from(s3.result.data, "base64"));
+    }
   }
 }
 const errors = await evalJs("JSON.stringify(window.__errors ?? [])");
