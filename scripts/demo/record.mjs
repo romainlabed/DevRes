@@ -79,8 +79,17 @@ if (m) {
   const r = await rect(".fmap canvas");
   for (const [fx, fy] of [[0.18, 0.3], [0.32, 0.62], [0.55, 0.35], [0.72, 0.7], [0.86, 0.25]]) { await moveTo(r.x - r.w / 2 + r.w * fx, r.y - r.h / 2 + r.h * fy, 650); await sleep(489); }
 }
-// 5. Cleanup: toggle a few rows, gauge in the button follows
-await nav(4); await sleep(1260);
+// 5. Programs: tiles, size map with logos, open one program's detail (never uninstall)
+await nav(4); await sleep(1400);
+for (let k = 0; k < 40 && !(await ev("!!document.querySelector('.tm-cell image')")); k++) await sleep(175);
+await go(".pg-tile", 0, 0, -40); await sleep(700);
+await go(".pg-tile", 2, 0, -40); await sleep(700);
+await ev(`(() => { const e = document.querySelector('.tm-cell'); const m = document.querySelector('.main'); m.scrollTo({ top: e.getBoundingClientRect().top + m.scrollTop - 160, behavior: 'smooth' }); })()`); await sleep(900);
+for (const i of [0, 2, 4, 1]) { await go(".tm-cell rect", i, 0, 0, 600); await sleep(420); }
+await ev(`(() => { const e = document.getElementById('pg-list'); const m = document.querySelector('.main'); m.scrollTo({ top: e.getBoundingClientRect().top + m.scrollTop - 90, behavior: 'smooth' }); })()`); await sleep(900);
+await go(".pg-row button[aria-expanded]", 1); await click(); await sleep(1400);
+// 6. Cleanup: toggle a few rows, gauge in the button follows
+await nav(5); await sleep(1260);
 await go(".stat.clickable", 0, 20, 0); await sleep(840);
 await ev(`document.querySelector('.main').scrollTo({ top: document.querySelector('.cl-group').offsetTop - 20, behavior: 'smooth' })`); await sleep(770);
 for (const i of [0, 1]) { await go(".cl-group.safe .cl-row input", i); await click(); await sleep(489); }
@@ -88,8 +97,8 @@ await go(".cl-group.safe .cl-row input", 0); await click(); await sleep(489);
 await go(".cl-group.check .cl-row input", 0); await click(); await sleep(420);
 await go(".cl-group.check .cl-row input", 1); await click(); await sleep(630);
 await go(".cl-group.safe .cl-row button[aria-expanded]", 0); await click(); await sleep(1120);
-// 6. WSL settings: switch Auto off and drag the slider
-await nav(5); await sleep(1050);
+// 7. WSL settings: switch Auto off and drag the slider
+await nav(6); await sleep(1050);
 await go(".wsl-slider .auto-chip", 0); await click(); await sleep(420);
 const sr = await rect(".wsl-slider input[type=range]", 0);
 if (sr) { const thumbX = await ev(`(() => { const i = document.querySelector('.wsl-slider input'); const r = i.getBoundingClientRect(); return r.x + (r.width - 20) * ((+i.value - +i.min) / (+i.max - +i.min)) + 10; })()`);
@@ -101,7 +110,7 @@ if (sr) { const thumbX = await ev(`(() => { const i = document.querySelector('.w
 }
 await go(".pmenu-btn", 0); await click(); await sleep(1050);
 await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }); await sleep(280);
-// 7. Light theme, back to the overview
+// 8. Light theme, back to the overview
 await go('button[title="Thème"]', 0); await click(); await sleep(350);
 await nav(0); await sleep(1680);
 await send("Page.stopScreencast"); await sleep(210);
