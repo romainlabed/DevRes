@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod applog;
 pub mod ai;
 pub mod candidates;
 pub mod collector;
@@ -56,6 +57,8 @@ pub fn run() {
                 None => app.path().app_data_dir()?,
             };
             let first_run = !settings::path(&dir).exists();
+            applog::init(&dir);
+            applog::write("INFO", "app", &format!("DevRes {} started", env!("CARGO_PKG_VERSION")));
             let st = State::new(dir);
             let s = st.settings.read().unwrap().clone();
             app.manage(st);
@@ -130,6 +133,8 @@ pub fn run() {
             commands::docker_refresh_df,
             commands::trash_path,
             commands::open_path,
+            commands::app_log,
+            commands::get_logs,
             commands::scan,
             commands::scan_dir,
             commands::scanning,

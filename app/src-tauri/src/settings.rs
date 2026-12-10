@@ -85,8 +85,10 @@ pub struct Programs {
     /// send the program list to the AI
     pub ai: bool,
     pub winget: bool,
-    /// manual | daily | weekly
+    /// manual | auto (at launch, then every 6 h) | daily | weekly
     pub winget_every: String,
+    /// "manual" used to be the default: set once to move those settings to "auto"
+    pub winget_auto_set: bool,
     /// QuietUninstallString or msiexec /qn when available
     pub quiet: bool,
     pub restore_point: bool,
@@ -96,7 +98,7 @@ impl Default for Programs {
     fn default() -> Self {
         Self {
             show_system: false, allow_critical: false, prefetch: false, candidates: true, idle_days: 90, min_size_gb: 1.0,
-            recent_days: 7, toolchains: true, ai: false, winget: true, winget_every: "manual".into(), quiet: false,
+            recent_days: 7, toolchains: true, ai: false, winget: true, winget_every: "auto".into(), winget_auto_set: false, quiet: false,
             restore_point: true, leftovers: true,
         }
     }
@@ -179,7 +181,14 @@ pub fn path(dir: &Path) -> PathBuf {
 }
 
 pub fn load(dir: &Path) -> Settings {
-    std::fs::read_to_string(path(dir)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    let mut s: Settings = std::fs::read_to_string(path(dir)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    if !s.programs.winget_auto_set {
+        s.programs.winget_auto_set = true;
+        if s.programs.winget_every == "manual" {
+            s.programs.winget_every = "auto".into();
+        }
+    }
+    s
 }
 
 pub fn save(dir: &Path, s: &Settings) -> Result<(), String> {
@@ -187,4 +196,19 @@ pub fn save(dir: &Path, s: &Settings) -> Result<(), String> {
     let tmp = dir.join("settings.json.tmp");
     std::fs::write(&tmp, serde_json::to_vec_pretty(s).unwrap()).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path(dir)).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn old_manual_winget_setting_moves_to_auto_once() {
+        let dir = std::env::temp_dir().join(format!("devres-settings-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(super::path(&dir), r#"{"programs":{"winget_every":"manual"}}"#).unwrap();
+        assert_eq!(super::load(&dir).programs.winget_every, "auto");
+        // once migrated, a deliberate "manual" stays
+        std::fs::write(super::path(&dir), r#"{"programs":{"winget_every":"manual","winget_auto_set":true}}"#).unwrap();
+        assert_eq!(super::load(&dir).programs.winget_every, "manual");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

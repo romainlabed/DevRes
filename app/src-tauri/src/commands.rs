@@ -189,6 +189,18 @@ pub fn open_path(path: String) -> R<()> {
     crate::util::cmd("explorer.exe").arg(format!("/select,{p}")).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+pub fn app_log(level: String, src: String, msg: String) {
+    let level = if level == "ERROR" || level == "WARN" { level } else { "INFO".into() };
+    crate::applog::write(&level, &src.chars().take(30).collect::<String>(), &msg.chars().take(4000).collect::<String>());
+}
+
+/// Last log entries and the file's path.
+#[tauri::command]
+pub fn get_logs(n: usize) -> Value {
+    json!({ "path": crate::applog::path(), "text": crate::applog::tail(n.min(2000)) })
+}
+
 // ---------- scans ----------
 
 /// target: a volume mount ("C:\\"), "wsl:<distro>" (whole distro disk) or "caches:<distro>" (dev caches).
@@ -365,10 +377,12 @@ pub async fn programs_list(app: AppHandle, refresh: bool) -> R<Value> {
         let c = programs::cached(st);
         let v = if refresh || c.is_null() { programs::compute(st) } else { c };
         if !programs::measured_once(st) && !programs::MEASURING.swap(true, Ordering::Relaxed) {
+            let _ = h.emit("programs-measuring", true);
             std::thread::spawn(move || {
                 let st = h.state::<State>();
                 let _ = programs::measure(&st, None);
                 programs::MEASURING.store(false, Ordering::Relaxed);
+                let _ = h.emit("programs-measuring", false);
                 let _ = h.emit("programs-updated", programs::compute(&st));
             });
         }
@@ -402,7 +416,14 @@ pub async fn programs_prefetch(app: AppHandle) -> R<Value> {
 
 #[tauri::command]
 pub async fn program_uninstall(app: AppHandle, key: String) -> R<Value> {
-    blocking(app, move |st| programs::uninstall(st, &key)).await
+    blocking(app, move |st| {
+        let r = programs::uninstall(st, &key);
+        if let Err(e) = &r {
+            crate::applog::write("ERROR", "uninstall", &format!("{key}: {e}"));
+        }
+        r
+    })
+    .await
 }
 
 #[tauri::command]
@@ -422,5 +443,12 @@ pub async fn winget_check(app: AppHandle) -> R<Vec<Value>> {
 
 #[tauri::command]
 pub async fn winget_upgrade(app: AppHandle, id: String) -> R<String> {
-    blocking(app, move |st| programs::winget_upgrade(st, &id)).await
+    blocking(app, move |st| {
+        let r = programs::winget_upgrade(st, &id);
+        if let Err(e) = &r {
+            crate::applog::write("ERROR", "winget", &format!("{id}: {e}"));
+        }
+        r
+    })
+    .await
 }

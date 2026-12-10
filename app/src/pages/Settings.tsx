@@ -1,16 +1,34 @@
 import { ReactNode, useEffect, useState } from "react";
 import { check, Update } from "@tauri-apps/plugin-updater";
-import { AppWindow, Bell, Cog, Cpu, Sparkles, Download, HardDrive, Monitor, Moon, Palette, Plug, Sun, EyeOff, ShieldAlert, PackageX, BrushCleaning, Wrench } from "lucide-react";
-import { Settings as S } from "../api";
+import { AppWindow, Bell, Cog, Cpu, Sparkles, Download, HardDrive, Monitor, Moon, Palette, Plug, Sun, EyeOff, ShieldAlert, PackageX, BrushCleaning, Wrench, ScanSearch, ScrollText, RefreshCw, Copy, FolderOpen } from "lucide-react";
+import { call, Settings as S } from "../api";
 import { useSettings, useSnap } from "../App";
 import { useT } from "../i18n";
-import { BusyIcon, Card, PillMenu, RangeField, Seg, Setting, Switch, useRunner } from "../ui";
+import { BusyIcon, Card, PillMenu, RangeField, Seg, Setting, Switch, useRunner, useUi } from "../ui";
 import { AiProviderCard, AiRightsCard, AiUsageCard, McpCard } from "./Ai";
 
-type Tab = "appearance" | "general" | "modules" | "storage" | "programs" | "alerts" | "ai" | "integration" | "updates";
+type Tab = "appearance" | "general" | "modules" | "storage" | "programs" | "alerts" | "ai" | "integration" | "updates" | "logs";
 
 // the tab lives in location.hash so other screens can open one (e.g. "#ai" from the AI panel)
 const fromHash = () => (location.hash.slice(1) || "appearance") as Tab;
+
+/** Tail of devres.log: errors from the backend and the interface, for bug reports. */
+function LogsCard() {
+  const t = useT();
+  const [log, setLog] = useState<{ path: string | null; text: string } | null>(null);
+  const load = () => call<{ path: string | null; text: string }>("get_logs", { n: 300 }).then(setLog);
+  useEffect(() => { load(); }, []);
+  return (
+    <Card title={t("Journal de DevRes")} sub={log?.path ?? undefined} icon={<ScrollText size={16} />}
+      right={<div className="row" style={{ gap: 6 }}>
+        <button className="btn sm" onClick={load}><RefreshCw size={13} />{t("Actualiser")}</button>
+        <button className="btn sm" disabled={!log?.text} onClick={() => navigator.clipboard.writeText(log?.text ?? "")}><Copy size={13} />{t("Copier")}</button>
+        <button className="btn sm" disabled={!log?.path} onClick={() => log?.path && call("open_path", { path: log.path })}><FolderOpen size={13} />{t("Ouvrir le dossier")}</button>
+      </div>}>
+      <pre className="logbox">{log ? (log.text || t("Journal vide.")) : "…"}</pre>
+    </Card>
+  );
+}
 
 export default function Settings() {
   const [tab, setTab] = useState<Tab>(fromHash);
@@ -23,6 +41,7 @@ export default function Settings() {
   const snap = useSnap();
   const { settings: s, update } = useSettings();
   const { run, busy } = useRunner();
+  const { toast } = useUi();
   const [upd, setUpd] = useState<Update | null | undefined>(undefined);
   const [excl, setExcl] = useState(s.exclusions.join("\n"));
   const mod = (p: Partial<S["modules"]>) => update({ modules: { ...s.modules, ...p } });
@@ -73,6 +92,13 @@ export default function Settings() {
             ]} />
           </Setting>
         ))}
+        <Setting title={t("Analyser tous les disques maintenant")} desc={t("Lance l'analyse de chaque volume dont l'analyse n'est pas désactivée.")}>
+          <button className="btn" onClick={() => {
+            const l = volumes.filter((v) => (s.scan_modes[v.mount] ?? "manual") !== "off");
+            l.forEach((v) => call("scan", { target: v.mount }));
+            toast(l.length > 0, l.length ? t("{n} analyses lancées", { n: l.length }) : t("Aucun volume à analyser"));
+          }}><ScanSearch size={15} />{t("Tout analyser")}</button>
+        </Setting>
         <Setting title={t("Fréquence des analyses planifiées")}><RangeField value={s.scan_every_hours} min={1} max={168} def={24} onChange={(v) => update({ scan_every_hours: v })} unit="h" /></Setting>
         <div className="setting" style={{ display: "block" }}>
           <div className="txt"><b>{t("Dossiers exclus")}</b><small>{t("un chemin par ligne")}</small></div>
@@ -114,8 +140,8 @@ export default function Settings() {
         <Setting title={t("Toolchains en plusieurs versions")} desc={t("JDK, SDK .NET, Python, Node.js, Unity, Visual Studio, SDK Android.")}><Switch checked={s.programs.toolchains} onChange={(v) => pr({ toolchains: v })} /></Setting>
         <Setting title={t("Envoyer la liste des programmes à l'IA")} desc={t("Noms, tailles, dates : l'assistant peut recommander quoi désinstaller, jamais le faire.")}><Switch checked={s.programs.ai} onChange={(v) => pr({ ai: v })} /></Setting>
         <Setting title={t("Mises à jour avec winget")}><Switch checked={s.programs.winget} onChange={(v) => pr({ winget: v })} /></Setting>
-        <Setting title={t("Vérification des mises à jour")}>
-          <Seg value={s.programs.winget_every} onChange={(v) => pr({ winget_every: v })} options={[["manual", t("Manuelle")], ["daily", t("Quotidienne")], ["weekly", t("Hebdomadaire")]]} />
+        <Setting title={t("Vérification des mises à jour")} desc={t("Auto : au lancement de DevRes, puis toutes les 6 h.")}>
+          <Seg value={s.programs.winget_every} onChange={(v) => pr({ winget_every: v })} options={[["manual", t("Manuelle")], ["auto", t("Auto")], ["daily", t("Quotidienne")], ["weekly", t("Hebdomadaire")]]} />
         </Setting>
       </Card>
     </>)],
@@ -134,6 +160,7 @@ export default function Settings() {
       <AiRightsCard />
     </>)],
     ["integration", t("Intégration"), t("Connecter DevRes à Claude Code et aux autres agents de code."), <Plug size={17} />, <McpCard />],
+    ["logs", t("Journal"), t("Erreurs et actions récentes, à joindre à un rapport de bug."), <ScrollText size={17} />, <LogsCard />],
     ["updates", t("Mises à jour"), t("Version installée et mises à jour automatiques."), <Download size={17} />, (
       <Card>
         <Setting title={upd ? t("Version {v} disponible", { v: upd.version }) : upd === null ? t("Vous avez la dernière version.") : t("Rechercher une mise à jour")}>

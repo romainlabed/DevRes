@@ -1,7 +1,7 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { AlertTriangle, ArrowRight, Check, CheckCircle2, ChevronDown, ChevronRight, Loader2, Minus, Plus, RotateCcw, Wand2, XCircle } from "lucide-react";
+import { AlertTriangle, ArrowRight, Bell, Check, CheckCircle2, ChevronDown, ChevronRight, Loader2, Minimize2, Minus, Plus, RotateCcw, Trash2, Wand2, X, XCircle } from "lucide-react";
 import { ResponsiveContainer, Treemap as RTreemap } from "recharts";
-import { bytes, bytesParts, TreeNode } from "./api";
+import { ago, bytes, bytesParts, call, TreeNode, useEvent } from "./api";
 import { useT } from "./i18n";
 
 export function Card({ title, sub, icon, right, children, flush, className = "" }: {
@@ -92,9 +92,28 @@ export function Setting({ title, desc, children }: { title: ReactNode; desc?: Re
 
 /** ack: a checkbox the user must tick before the confirm button works (serious warnings). */
 type ConfirmOpts = { title: string; body?: ReactNode; steps?: ReactNode[]; danger?: boolean; confirm?: string; ack?: string };
+/** hidden: sent to the background, the task keeps running and shows in the sidebar. */
+type Progress = { label: string; note?: ReactNode; hidden?: boolean };
+/** A running task. kind groups runs of the same thing so past durations give an estimate. */
+export type Task = { label: string; detail?: string; start: number; kind?: string };
+const DUR_KEY = "devres.durations";
+const durations = (): Record<string, number[]> => { try { return JSON.parse(localStorage.getItem(DUR_KEY) ?? "{}"); } catch { return {}; } };
+/** Average of the last runs of this kind, in ms (null: never run). */
+const estimate = (kind?: string) => { const l = kind ? durations()[kind] : undefined; return l?.length ? l.reduce((a, b) => a + b, 0) / l.length : null; };
+const record = (kind: string, ms: number) => { const d = durations(); d[kind] = [...(d[kind] ?? []), ms].slice(-5); localStorage.setItem(DUR_KEY, JSON.stringify(d)); };
 type Toast = { id: number; ok: boolean; text: string };
-type Ctx = { confirm: (o: ConfirmOpts) => Promise<boolean>; toast: (ok: boolean, text: string) => void };
+/** A toast kept after it disappears (notification centre). ts = unix seconds. */
+export type Notif = { id: number; ok: boolean; text: string; ts: number };
+type Ctx = {
+  confirm: (o: ConfirmOpts) => Promise<boolean>; toast: (ok: boolean, text: string) => void;
+  notifs: Notif[]; unread: number; panel: boolean; setPanel: (v: boolean) => void; clearNotifs: () => void; removeNotif: (id: number) => void;
+  progress: Progress | null; setProgress: (p: Progress | null) => void;
+  work: Record<string, Task>; startWork: (id: string, label: string, kind?: string, detail?: string) => void; endWork: (id: string) => void;
+  tasks: boolean; setTasks: (v: boolean) => void;
+};
 const UiCtx = createContext<Ctx>(null!);
+const NOTIFS_KEY = "devres.notifs";
+const loadNotifs = (): Notif[] => { try { return JSON.parse(localStorage.getItem(NOTIFS_KEY) ?? "[]"); } catch { return []; } };
 
 export function UiProvider({ children }: { children: ReactNode }) {
   const t = useT();
@@ -102,14 +121,38 @@ export function UiProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [acked, setAcked] = useState(false);
   const confirm = useCallback((o: ConfirmOpts) => new Promise<boolean>((resolve) => { setAcked(false); setDlg({ ...o, resolve }); }), []);
+  const [notifs, setNotifs] = useState<Notif[]>(loadNotifs);
+  const [panel, setPanelState] = useState(false);
+  const [seen, setSeen] = useState(() => Math.max(0, ...loadNotifs().map((n) => n.id)));
+  const [work, setWork] = useState<Record<string, Task>>({});
+  const workRef = useRef(work);
+  workRef.current = work;
+  const [tasks, setTasks] = useState(false);
+  const [progress, setProgress] = useState<Progress | null>(null);
+  useEffect(() => { localStorage.setItem(NOTIFS_KEY, JSON.stringify(notifs)); }, [notifs]);
+  const setPanel = useCallback((v: boolean) => {
+    setPanelState(v);
+    if (v) setSeen(Date.now() + 1e6); // opening the panel reads everything
+  }, []);
+  const clearNotifs = useCallback(() => setNotifs([]), []);
+  const removeNotif = useCallback((id: number) => setNotifs((l) => l.filter((n) => n.id !== id)), []);
+  // calling it again for a running id updates label/detail and keeps the start time
+  const startWork = useCallback((id: string, label: string, kind?: string, detail?: string) => setWork((w) => ({ ...w, [id]: { label, kind, detail, start: w[id]?.start ?? Date.now() } })), []);
+  const endWork = useCallback((id: string) => {
+    const w = workRef.current[id];
+    if (w?.kind && Date.now() - w.start > 1500) record(w.kind, Date.now() - w.start);
+    setWork((all) => { const { [id]: _, ...rest } = all; return rest; });
+  }, []);
   const toast = useCallback((ok: boolean, text: string) => {
     const id = Date.now() + Math.random();
+    setNotifs((l) => [{ id, ok, text, ts: Date.now() / 1000 }, ...l].slice(0, 100));
+    call("app_log", { level: ok ? "INFO" : "ERROR", src: "ui", msg: text }).catch(() => {});
     setToasts((ts) => [...ts, { id, ok, text }]);
     setTimeout(() => setToasts((ts) => ts.filter((x) => x.id !== id)), ok ? 3500 : 8000);
   }, []);
   const close = (v: boolean) => { dlg?.resolve(v); setDlg(null); };
   return (
-    <UiCtx.Provider value={{ confirm, toast }}>
+    <UiCtx.Provider value={{ confirm, toast, notifs, unread: notifs.filter((n) => n.id > seen).length, panel, setPanel, clearNotifs, removeNotif, progress, setProgress, work, startWork, endWork, tasks, setTasks }}>
       {children}
       {dlg && (
         <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && close(false)} onKeyDown={(e) => e.key === "Escape" && close(false)}>
@@ -125,6 +168,9 @@ export function UiProvider({ children }: { children: ReactNode }) {
           </div>
         </div>
       )}
+      <NotifPanel />
+      <TasksDialog />
+      {progress && !progress.hidden && <ProgressDialog {...progress} onHide={() => setProgress({ ...progress, hidden: true })} />}
       <div className="toasts" aria-live="polite">
         {toasts.map((x) => (
           <div key={x.id} className={`toast ${x.ok ? "" : "err"}`}>
@@ -139,15 +185,182 @@ export function UiProvider({ children }: { children: ReactNode }) {
 
 export const useUi = () => useContext(UiCtx);
 
+/** Blocking popup while a long action runs: spinner, what it does, a bar and the time elapsed. */
+function ProgressDialog({ label, note, onHide }: { label: string; note?: ReactNode; onHide: () => void }) {
+  const t = useT();
+  const [sec, setSec] = useState(0);
+  useEffect(() => { const i = setInterval(() => setSec((s) => s + 1), 1000); return () => clearInterval(i); }, []);
+  return (
+    <div className="overlay" style={{ zIndex: 70 }}>
+      <div className="modal prog" role="alertdialog" aria-modal="true" aria-live="polite">
+        <div className="prog-head">
+          <span className="prog-ic"><Loader2 size={20} className="spin" /></span>
+          <h3>{label}</h3>
+          <span className="prog-time">{sec >= 60 ? `${Math.floor(sec / 60)} min ${String(sec % 60).padStart(2, "0")} s` : `${sec} s`}</span>
+        </div>
+        <div className="prog-bar"><i /></div>
+        {note && <p className="prog-note">{note}</p>}
+        <div className="foot"><button className="btn" onClick={onHide}><Minimize2 size={14} />{t("Passer en arrière-plan")}</button></div>
+      </div>
+    </div>
+  );
+}
+
+/** Titlebar button opening the notification panel. */
+export function BellButton() {
+  const t = useT();
+  const { unread, panel, setPanel } = useUi();
+  return (
+    <button className="btn ghost icon sm bell" style={{ WebkitAppRegion: "no-drag" } as any} title={t("Notifications")} aria-expanded={panel} onClick={() => setPanel(!panel)}>
+      <Bell size={16} />{unread > 0 && <span className="bell-n">{unread > 9 ? "9+" : unread}</span>}
+    </button>
+  );
+}
+
+/** History of everything the toasts showed, as a panel on the left. */
+function NotifPanel() {
+  const t = useT();
+  const { notifs, panel, setPanel, clearNotifs, removeNotif } = useUi();
+  useEffect(() => {
+    if (!panel) return;
+    const k = (e: KeyboardEvent) => e.key === "Escape" && setPanel(false);
+    addEventListener("keydown", k);
+    return () => removeEventListener("keydown", k);
+  }, [panel, setPanel]);
+  if (!panel) return null;
+  return (
+    <div className="np-back" onMouseDown={(e) => e.target === e.currentTarget && setPanel(false)}>
+      <aside className="np" role="dialog" aria-label={t("Notifications")}>
+        <header>
+          <h3><Bell size={17} />{t("Notifications")}</h3>
+          {notifs.length > 0 && <button className="btn ghost sm" onClick={clearNotifs}><Trash2 size={13} />{t("Tout effacer")}</button>}
+          <button className="btn ghost sm icon" aria-label={t("Fermer")} onClick={() => setPanel(false)}><X size={15} /></button>
+        </header>
+        <div className="np-list">
+          {notifs.length === 0 && <Empty icon={<Bell size={22} />} title={t("Aucune notification")}>{t("Les confirmations et erreurs des actions apparaîtront ici.")}</Empty>}
+          {notifs.map((n) => (
+            <div key={n.id} className={`np-item ${n.ok ? "" : "err"}`}>
+              <span className="ti">{n.ok ? <CheckCircle2 size={17} /> : <XCircle size={17} />}</span>
+              <div style={{ minWidth: 0, flex: 1 }}><div className="np-text">{n.text}</div><small>{t("il y a {t}", { t: ago(n.ts) })}</small></div>
+              <button className="np-x" aria-label={t("Supprimer")} title={t("Supprimer")} onClick={() => removeNotif(n.id)}><X size={14} /></button>
+            </div>
+          ))}
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+/** Sidebar card: how many tasks run in the background; click opens the full list. */
+export function BgTasks() {
+  const t = useT();
+  const { work, setTasks } = useUi();
+  const list = Object.values(work);
+  if (!list.length) return null;
+  return (
+    <button className="bg-tasks" onClick={() => setTasks(true)} title={t("Voir les processus en cours")}>
+      <span className="bg-ic"><Loader2 size={16} className="spin" /></span>
+      <span className="bg-txt"><b>{t("{n} en cours", { n: list.length })}</b><small className="ellipsis">{list[list.length - 1].label}</small></span>
+      <ChevronRight size={15} />
+      <i />
+    </button>
+  );
+}
+
+const fmtDur = (ms: number) => { const s = Math.round(ms / 1000); return s >= 60 ? `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s` : `${s} s`; };
+
+/** Every running task: what it does, time elapsed, and an estimate from earlier runs of the same kind. */
+function TasksDialog() {
+  const t = useT();
+  const { work, tasks, setTasks } = useUi();
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!tasks) return;
+    const i = setInterval(() => tick((n) => n + 1), 1000);
+    const k = (e: KeyboardEvent) => e.key === "Escape" && setTasks(false);
+    addEventListener("keydown", k);
+    return () => { clearInterval(i); removeEventListener("keydown", k); };
+  }, [tasks, setTasks]);
+  const list = Object.entries(work);
+  useEffect(() => { if (tasks && !list.length) setTasks(false); }, [tasks, list.length, setTasks]);
+  if (!tasks || !list.length) return null;
+  return (
+    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && setTasks(false)}>
+      <div className="modal tasks" role="dialog" aria-modal="true" aria-label={t("Processus en cours")}>
+        <div className="prog-head">
+          <span className="prog-ic"><Loader2 size={20} className="spin" /></span>
+          <h3>{t("Processus en cours")}</h3>
+          <button className="btn ghost sm icon" aria-label={t("Fermer")} onClick={() => setTasks(false)}><X size={16} /></button>
+        </div>
+        <div className="tasks-list">
+          {list.map(([id, w]) => {
+            const el = Date.now() - w.start, est = estimate(w.kind);
+            const left = est ? Math.max(0, est - el) : null;
+            return (
+              <div className="task" key={id}>
+                <div className="task-top"><b>{w.label}</b><span className="prog-time">{fmtDur(el)}</span></div>
+                {w.detail && <div className="task-detail">{w.detail}</div>}
+                <div className="prog-bar">{est ? <i className="det" style={{ width: `${Math.min(95, (el / est) * 100)}%` }} /> : <i />}</div>
+                <div className="task-detail">{est ? (left ? t("≈ {t} restantes d'après les fois précédentes", { t: fmtDur(left) }) : t("Plus long que d'habitude (≈ {t})", { t: fmtDur(est) })) : t("Durée inconnue : estimée dès la prochaine fois")}</div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Follows disk scans (started from any page, or by the schedule) as background tasks. */
+export function ScanWork() {
+  const t = useT();
+  const { startWork, endWork } = useUi();
+  const label = (target: string) =>
+    target.startsWith("caches:") ? t("Recherche des caches de dev ({d})", { d: target.slice(7) })
+    : target.startsWith("wsl:") ? t("Analyse du disque WSL {d}", { d: target.slice(4) })
+    : t("Analyse du disque {d}", { d: target.replace(/\\$/, "") });
+  const show = (target: string, count: number) => startWork(`scan:${target}`, label(target), `scan:${target}`, count ? `${count.toLocaleString()} ${t("fichiers")}` : undefined);
+  useEffect(() => { call<string[]>("scanning").then((l) => l.forEach((x) => show(x, 0))); }, []);
+  useEvent<{ target: string; count: number }>("scan-progress", (p) => show(p.target, p.count));
+  useEvent<{ target: string }>("scan-done", (p) => endWork(`scan:${p.target}`));
+  return null;
+}
+
+/** Registers a running task while `active`; the bar under the titlebar shows it. */
+export function useWork(active: boolean, label: string, kind?: string) {
+  const { startWork, endWork } = useUi();
+  useEffect(() => {
+    if (!active) return;
+    const id = `w:${label}`;
+    startWork(id, label, kind);
+    return () => endWork(id);
+  }, [active, label, kind, startWork, endWork]);
+}
+
+/** Indeterminate bar + label of what is running, whatever the page. */
+export function WorkBar() {
+  const { work } = useUi();
+  const labels = Object.values(work).map((w) => w.label);
+  if (!labels.length) return null;
+  return (
+    <div className="workbar" role="status">
+      <i />
+      <span><Loader2 size={13} className="spin" />{labels[labels.length - 1]}{labels.length > 1 && ` (+${labels.length - 1})`}</span>
+    </div>
+  );
+}
+
 /** Confirm (optional) → run → toast. Returns [run, busyKey]. */
 export function useRunner() {
-  const { confirm, toast } = useUi();
+  const { confirm, toast, startWork, endWork, setProgress } = useUi();
   const t = useT();
   const [busy, setBusy] = useState<string | null>(null);
   const run = useCallback(
-    async <T,>(key: string, fn: () => Promise<T>, opts?: { confirm?: ConfirmOpts; done?: (r: T) => string | void }) => {
+    async <T,>(key: string, fn: () => Promise<T>, opts?: { confirm?: ConfirmOpts; done?: (r: T) => string | void; label?: string; kind?: string; progress?: ReactNode }) => {
       if (opts?.confirm && !(await confirm(opts.confirm))) return undefined;
       setBusy(key);
+      if (opts?.label) startWork(`w:${opts.label}`, opts.label, opts.kind);
+      if (opts?.label && opts.progress !== undefined) setProgress({ label: opts.label, note: opts.progress });
       try {
         const r = await fn();
         const msg = opts?.done?.(r);
@@ -158,9 +371,11 @@ export function useRunner() {
         return undefined;
       } finally {
         setBusy(null);
+        if (opts?.label) endWork(`w:${opts.label}`);
+        if (opts?.progress !== undefined) setProgress(null);
       }
     },
-    [confirm, toast, t],
+    [confirm, toast, t, startWork, endWork, setProgress],
   );
   return { run, busy };
 }
@@ -292,7 +507,7 @@ export function ChartTip({ active, payload, label, fmt }: any) {
         <div className="r" key={p.dataKey}>
           <span className="sw" style={{ background: p.color }} />
           {p.name}
-          <b>{bytes(p.value)}</b>
+          <b>{bytes(p.value ?? 0)}</b>
         </div>
       ))}
     </div>
