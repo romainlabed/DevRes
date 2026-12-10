@@ -3,7 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AppWindow, Boxes, Cog, Gauge, HardDrive, MemoryStick, Minus, Moon, BrushCleaning, Sliders, Square, Sun, X } from "lucide-react";
 import { call, Settings, setFormatLang, Snapshot, useSnapshot } from "./api";
 import { LangContext, translate } from "./i18n";
-import { UiProvider } from "./ui";
+import { BellButton, BgTasks, ScanWork, UiProvider, WorkBar } from "./ui";
 import Overview from "./pages/Overview";
 import Memory from "./pages/Memory";
 import Docker from "./pages/Docker";
@@ -106,6 +106,7 @@ export default function App() {
                   <div className="live" data-tauri-drag-region>
                     <span className={`dot ${live ? "" : "off"}`} />{live ? t("En direct") : t("En pause")}
                   </div>
+                  <BellButton />
                   <button className="btn ghost icon sm" style={{ WebkitAppRegion: "no-drag" } as any} title={t("Thème")}
                     onClick={() => update({ theme: dark ? "light" : "dark" })}>
                     {dark ? <Sun size={16} /> : <Moon size={16} />}
@@ -122,9 +123,12 @@ export default function App() {
                   <div className="nav-section">{t("Agir")}</div>
                   {nav2.map(item)}
                   <div style={{ marginTop: "auto" }} />
+                  <BgTasks />
                   {item(["settings", "Paramètres", <Cog size={18} />])}
                   <div className="foot"><span>DevRes {version}</span></div>
                 </nav>
+                <WorkBar />
+                <ScanWork />
                 <main className="main">
                   <Current key={page} />
                 </main>

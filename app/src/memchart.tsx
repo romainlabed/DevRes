@@ -37,7 +37,8 @@ export function MemoryChart({ title, series, height = 260, right, max, fill }: {
       span > 86400 ? { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }
       : span <= 1800 ? { hour: "2-digit", minute: "2-digit", second: "2-digit" }
       : { hour: "2-digit", minute: "2-digit" });
-  const data = hist.map((s) => ({ ts: s.ts, ...Object.fromEntries(series.map((x) => [x.key, Math.max(0, x.get(s))])) }));
+  const data = hist.map((s) => ({ ts: s.ts, ...Object.fromEntries(series.map((x) => [x.key, x.get(s) > 0 ? x.get(s) : null])) }));
+  // 0 = nothing drawn: a zero would still paint a coloured line along the stack
   const label = (e: any) => (e?.activeLabel != null ? Number(e.activeLabel) : null);
   const endDrag = () => {
     if (drag && Math.abs(drag[1] - drag[0]) >= 60) setZoom([Math.min(...drag), Math.max(...drag)]);

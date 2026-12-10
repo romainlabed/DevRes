@@ -54,6 +54,10 @@ export default function Storage() {
   const isWsl = selected?.startsWith("wsl:");
   const leafPath = (n: TreeNode) => (isWsl ? `wsl:${selected!.slice(4)}:${n.path}` : n.path!);
 
+  // every volume not switched off and not already being scanned; scans run in parallel (the backend skips a target already running)
+  const todo = vols.filter((v) => mode(v.mount) !== "off" && progress[v.mount] === undefined);
+  const scanAll = () => todo.forEach((v) => { wanted.current = null; scan(v.mount); });
+
   const ScanBtn = ({ target }: { target: string }) => {
     const p = progress[target];
     return p !== undefined ? (
@@ -65,7 +69,13 @@ export default function Storage() {
 
   return (
     <div className="page">
-      <div className="page-head"><div><h1>{t("Stockage")}</h1><p>{t("Volumes Windows")} · {t("Disques virtuels WSL")} · Docker</p></div></div>
+      <div className="page-head"><div><h1>{t("Stockage")}</h1><p>{t("Volumes Windows")} · {t("Disques virtuels WSL")} · Docker</p></div>
+        <div className="actions">
+          <button className="btn primary" disabled={!todo.length} onClick={scanAll} title={t("Lance l'analyse de chaque volume dont l'analyse n'est pas désactivée.")}>
+            <ScanSearch size={15} />{t("Tout analyser")}
+          </button>
+        </div>
+      </div>
 
       <div className="section-title"><HardDrive size={15} />{t("Volumes Windows")}</div>
       <div className="drives">
