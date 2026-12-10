@@ -55,7 +55,7 @@ export type Settings = {
 };
 export type ProgramsCfg = {
   show_system: boolean; allow_critical: boolean; prefetch: boolean; candidates: boolean; idle_days: number; min_size_gb: number;
-  recent_days: number; toolchains: boolean; ai: boolean; winget: boolean; winget_every: "manual" | "daily" | "weekly";
+  recent_days: number; toolchains: boolean; ai: boolean; winget: boolean; winget_every: "manual" | "auto" | "daily" | "weekly";
   quiet: boolean; restore_point: boolean; leftovers: boolean;
 };
 export type Risk = "ok" | "info" | "warn" | "danger" | "critical";

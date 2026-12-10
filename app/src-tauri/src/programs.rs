@@ -3,7 +3,7 @@
 //! Uninstalling only runs from the DevRes window (never from the AI or MCP): the key is checked again here.
 
 use crate::collector::State;
-use crate::{elevated, history, tools, util};
+use crate::{applog, elevated, history, tools, util};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -47,6 +47,11 @@ pub struct Program {
     /// icon source: "file[,index]" or a logo .png
     #[serde(skip)]
     icon: Option<String>,
+}
+
+/// Installers write junk dates (Discord: 2029): a date in the future is dropped.
+fn not_future(ts: i64) -> Option<i64> {
+    (ts <= history::now() + DAY).then_some(ts)
 }
 
 fn filetime_unix(ft: u64) -> i64 {
@@ -134,11 +139,12 @@ fn read_registry() -> Vec<Program> {
             let uninstall = s("UninstallString");
             let installed = s("InstallDate")
                 .filter(|v| v.len() == 8 && v.chars().all(|c| c.is_ascii_digit()))
-                .and_then(|v| crate::candidates::parse_rfc3339(&format!("{}-{}-{}T00:00:00Z", &v[0..4], &v[4..6], &v[6..8])));
+                .and_then(|v| crate::candidates::parse_rfc3339(&format!("{}-{}-{}T00:00:00Z", &v[0..4], &v[4..6], &v[6..8])))
+                .and_then(not_future);
             let written = k.query_info().ok().map(|m| {
                 let ft = &*m.last_write_time;
                 filetime_unix(((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64)
-            });
+            }).and_then(not_future);
             let msi = if d("WindowsInstaller") == 1 && is_guid(&sub) {
                 Some(sub.clone())
             } else {
@@ -817,6 +823,7 @@ pub fn uninstall(st: &State, key: &str) -> R<Value> {
         _ => item["size"].as_u64().unwrap_or(0),
     };
 
+    let mut exit_code: Option<u32> = None;
     if p.source == "store" {
         use windows::core::HSTRING;
         let pm = windows::Management::Deployment::PackageManager::new().map_err(|e| e.to_string())?;
@@ -828,16 +835,20 @@ pub fn uninstall(st: &State, key: &str) -> R<Value> {
         }
     } else {
         let (exe, args) = command(&p, cfg.quiet)?;
-        elevated::shell_exec(&exe, &args, p.scope == "machine", true)?;
-        // some uninstallers copy themselves to %TEMP% and return at once: give them a moment
-        for _ in 0..30 {
+        let code = elevated::shell_exec(&exe, &args, p.scope == "machine", true)?;
+        // some uninstallers copy themselves to %TEMP% and return at once (code 0) and finish later:
+        // wait for them; after a failure code (cancelled, error) a short grace period is enough
+        let wait = if code == 0 { 180 } else { 10 };
+        for _ in 0..wait {
             if !still_installed(&p) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
+        exit_code = Some(code);
     }
     let removed = !still_installed(&p);
+    crate::applog::write(if removed { "INFO" } else { "WARN" }, "uninstall", &format!("{} ({key}): removed={removed} exit_code={exit_code:?}", p.name));
     let gain = if !removed {
         0
     } else if had_folder {
@@ -851,7 +862,7 @@ pub fn uninstall(st: &State, key: &str) -> R<Value> {
     }
     let left = if removed && cfg.leftovers { leftovers(&p) } else { vec![] };
     st.wake();
-    Ok(json!({ "removed": removed, "gain": gain, "leftovers": left }))
+    Ok(json!({ "removed": removed, "gain": gain, "leftovers": left, "code": exit_code }))
 }
 
 /// Sends a leftover folder offered after an uninstall to the Recycle Bin.
@@ -865,7 +876,20 @@ pub fn trash_leftover(path: &str) -> R<()> {
     if !p.is_absolute() || !p.is_dir() || shared_folder(p) {
         return Err("refused: protected or missing path".into());
     }
-    trash::delete(p).map_err(|e| e.to_string())?;
+    if let Err(e) = trash::delete(p) {
+        // Program Files & co: the Recycle Bin is refused without admin rights. Delete for good, elevated (one UAC).
+        applog::write("WARN", "leftover", &format!("{path}: trash refused ({e}); retrying elevated"));
+        if path.chars().any(|c| matches!(c, '\'' | '"' | '$' | '`' | '%' | '\n')) {
+            return Err(e.to_string());
+        }
+        let cmd = format!("-NoProfile -WindowStyle Hidden -Command \"Remove-Item -LiteralPath '{path}' -Recurse -Force -ErrorAction SilentlyContinue\"");
+        elevated::shell_exec("powershell.exe", &cmd, true, false)?;
+        if p.exists() {
+            applog::write("ERROR", "leftover", &format!("{path}: still there after elevated delete"));
+            return Err(format!("{path}: {e}"));
+        }
+    }
+    applog::write("INFO", "leftover", &format!("{path}: removed"));
     offered.retain(|x| *x != low);
     Ok(())
 }
@@ -904,29 +928,75 @@ pub fn parse_winget(out: &str) -> Vec<Value> {
     out
 }
 
+/// winget exit code "no applicable upgrade": listed as outdated, but it cannot install it here
+/// (installer type, scope or architecture; many launchers update themselves).
+const WINGET_NOT_APPLICABLE: i32 = -1978335189;
+
+fn skip_key(u: &Value) -> String {
+    format!("{}@{}", u["id"].as_str().unwrap_or(""), u["available"].as_str().unwrap_or(""))
+}
+
 pub fn winget_check(st: &State) -> R<Vec<Value>> {
     let o = util::cmd("winget").args(["upgrade", "--accept-source-agreements", "--disable-interactivity"]).output().map_err(|_| "winget introuvable".to_string())?;
-    let list = parse_winget(&util::decode(&o.stdout));
+    let mut list = parse_winget(&util::decode(&o.stdout));
+    // shortcut: a skipped id@version stays hidden until winget lists a newer version of it
+    let skipped = history::get_scan(&st.db.lock().unwrap(), "winget_skip").map(|(_, v)| v).unwrap_or_default();
+    list.retain(|u| !skipped.as_array().into_iter().flatten().any(|k| k.as_str() == Some(&skip_key(u))));
     history::save_scan(&st.db.lock().unwrap(), "winget", &json!(list)).map_err(|e| e.to_string())?;
     Ok(list)
 }
 
+/// Last meaningful lines of winget's output: its progress bars (carriage returns, block characters) are dropped.
+fn winget_tail(out: &str) -> String {
+    let lines: Vec<&str> = out
+        .split(['\n', '\r'])
+        .map(str::trim)
+        .filter(|l| l.len() > 3 && !l.chars().any(|c| matches!(c, '█' | '▒')) && !l.chars().all(|c| matches!(c, '-' | '\\' | '|' | '/')))
+        .collect();
+    lines[lines.len().saturating_sub(6)..].join("\n")
+}
+
 /// Upgrades one package from the last check (ids are never taken from elsewhere).
+/// The result is judged on the new `winget upgrade` list, not on winget's exit code
+/// (it is non-zero when a restart is pending, and 0 when the package could not be replaced).
 pub fn winget_upgrade(st: &State, id: &str) -> R<String> {
     let known = history::get_scan(&st.db.lock().unwrap(), "winget").map(|(_, v)| v).unwrap_or_default();
     if !known.as_array().into_iter().flatten().any(|x| x["id"] == id) {
         return Err("unknown package: check for updates again".into());
     }
-    let r = util::run("winget", &["upgrade", "--id", id, "--exact", "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"]);
-    let _ = winget_check(st);
+    let o = util::cmd("winget")
+        .args(["upgrade", "--id", id, "--exact", "--silent", "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"])
+        .output()
+        .map_err(|_| "winget introuvable".to_string())?;
+    let out = util::decode(&o.stdout) + &util::decode(&o.stderr);
+    let code = o.status.code();
+    applog::write("INFO", "winget", &format!("upgrade {id}: exit {code:?}\n{}", winget_tail(&out)));
+    if code == Some(WINGET_NOT_APPLICABLE) {
+        let u = known.as_array().into_iter().flatten().find(|x| x["id"] == id).cloned().unwrap_or_default();
+        let mut skipped = history::get_scan(&st.db.lock().unwrap(), "winget_skip").map(|(_, v)| v).unwrap_or_default().as_array().cloned().unwrap_or_default();
+        skipped.push(json!(skip_key(&u)));
+        history::save_scan(&st.db.lock().unwrap(), "winget_skip", &json!(skipped)).map_err(|e| e.to_string())?;
+        winget_check(st)?;
+        st.wake();
+        applog::write("WARN", "winget", &format!("{id}: not applicable, hidden until a newer version"));
+        return Err(format!("winget ne peut pas appliquer cette mise à jour sur ce PC ({id}). Le programme se met sans doute à jour lui-même : ouvrez-le. Elle est masquée de la liste jusqu'à une version plus récente."));
+    }
+    let list = winget_check(st)?;
     st.wake();
-    r
+    if list.iter().any(|x| x["id"] == id) {
+        let why = winget_tail(&out);
+        let why = if why.is_empty() { format!("exit code {code:?}") } else { why };
+        applog::write("WARN", "winget", &format!("{id} is still listed after upgrade"));
+        return Err(format!("{id} is still outdated after winget ran (the app may be open, or the installer needs administrator rights or a restart).\n{why}"));
+    }
+    Ok(winget_tail(&out))
 }
 
 /// Scheduled winget check (collector maintenance tick).
 pub fn winget_due(st: &State) -> bool {
     let p = st.settings.read().unwrap().programs.clone();
     let every = match p.winget_every.as_str() {
+        "auto" => 6 * 3600,
         "daily" => DAY,
         "weekly" => 7 * DAY,
         _ => return false,
@@ -963,6 +1033,18 @@ mod tests {
         assert_eq!(dotnet_provides("Microsoft ASP.NET Core 9.0.1 - Shared Framework (x64)"), vec![("microsoft.aspnetcore.app", 9, 0)]);
         assert_eq!(dotnet_provides("Microsoft .NET SDK 8.0.404 (x64)").len(), 3);
         assert!(dotnet_provides("Microsoft Visual C++ 2015-2022 Redistributable (x64) - 14.40.33810").is_empty());
+    }
+
+    #[test]
+    fn future_dates_are_dropped() {
+        assert_eq!(not_future(history::now() + 3 * 365 * DAY), None);
+        assert!(not_future(history::now() - DAY).is_some());
+    }
+
+    #[test]
+    fn winget_tail_drops_progress_noise() {
+        let out = "  - \r  \\ \r██████▒▒▒▒  40%\rFound Git [Git.Git]\nSuccessfully installed\n";
+        assert_eq!(winget_tail(out), "Found Git [Git.Git]\nSuccessfully installed");
     }
 
     #[test]
