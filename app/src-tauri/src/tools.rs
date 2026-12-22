@@ -21,10 +21,11 @@ const GB: f64 = 1_073_741_824.0;
 /// sensitive: data loss or a stopped WSL, gated by its own "always ask" switch.
 pub fn level(a: &Value) -> (&'static str, Option<&'static str>) {
     match (a["type"].as_str().unwrap_or(""), a["kind"].as_str().unwrap_or("")) {
-        ("drop_caches" | "clean" | "fstrim", _) => ("safe", None),
+        ("drop_caches" | "clean" | "fstrim" | "priority", _) => ("safe", None),
         ("docker", "build_cache" | "image") => ("safe", None),
         ("docker", "volume") => ("sensitive", Some("docker_volume")),
-        ("docker", _) | ("systemctl", _) | ("win_kill", _) | ("kill", _) => ("risky", None),
+        ("docker", _) | ("systemctl", _) | ("win_close", _) | ("kill", _) => ("risky", None),
+        ("win_kill", _) => ("sensitive", Some("force_kill")),
         ("sparse" | "compact", _) => ("sensitive", Some("wsl_stop")),
         ("trash", _) if a["duplicate"] == true => ("sensitive", Some("duplicates")),
         ("trash", _) => ("safe", None),
@@ -49,11 +50,11 @@ pub enum McpPolicy {
     Forbid(&'static str),
 }
 pub fn mcp_policy(cfg: &Ai, a: &Value) -> McpPolicy {
-    if matches!(a["type"].as_str(), Some("win_kill" | "kill")) {
+    if matches!(a["type"].as_str(), Some("win_close" | "win_kill" | "kill")) {
         return McpPolicy::Elicit; // the calling coding session may be one of these processes (VS Code, a terminal)
     }
     match level(a) {
-        (_, Some("wsl_stop")) => McpPolicy::Forbid("stops WSL: only from the DevRes window"),
+        (_, Some("wsl_stop")) => McpPolicy::Forbid("stops WSL: only from the Atlas window"),
         (_, Some("unknown")) => McpPolicy::Forbid("unknown action"),
         ("sensitive", Some(cat)) if cfg.always_confirm(cat) => McpPolicy::Elicit,
         _ => McpPolicy::Allow,
@@ -199,53 +200,147 @@ pub fn find_dev_caches(st: &State, min_idle_days: i64, distro: Option<&str>) -> 
     json!({ "min_idle_days": min_idle_days, "distros": distros, "errors": errors, "items": items.iter().map(|o| for_model(o, strict)).collect::<Vec<_>>() })
 }
 
-/// Running programs an agent may stop: Windows apps, WSL processes and running containers above `min_mb`,
-/// biggest first, with their idle time when DevRes has watched them. System and DevRes processes are left out.
-pub fn list_processes(st: &State, min_mb: u64) -> Value {
+/// Where a Windows app is in the CPU priority lists: first | slow | normal.
+fn priority_of(st: &State, name: &str) -> &'static str {
+    let s = st.settings.read().unwrap();
+    let has = |l: &[String]| l.iter().any(|n| n.eq_ignore_ascii_case(name));
+    if has(&s.cpu.protect) { "first" } else if has(&s.cpu.slow) { "slow" } else { "normal" }
+}
+
+/// Puts a Windows app in a priority list (priority.rs applies it within 5 s), or takes it out of both.
+pub fn set_priority(st: &State, name: &str, to: &str) -> R<()> {
+    let name = name.to_lowercase();
+    if name.is_empty() || crate::winsys::protected_name(&name) {
+        return Err(format!("{name}: system process, protected"));
+    }
+    let mut s = st.settings.write().unwrap();
+    let mut new = s.clone();
+    new.cpu.protect.retain(|n| *n != name);
+    new.cpu.slow.retain(|n| *n != name);
+    match to {
+        "first" => new.cpu.protect.push(name),
+        "slow" => new.cpu.slow.push(name),
+        "normal" => {}
+        _ => return Err(format!("unknown priority {to}")),
+    }
+    crate::settings::save(&st.dir, &new)?;
+    *s = new;
+    Ok(())
+}
+
+/// Running programs an agent may stop or prioritize: Windows apps, WSL processes and running containers that use at least
+/// `min_mb` of RAM, or 1 % of the CPU or graphics card. Biggest first by `by`. System and DevRes processes are left out.
+pub fn list_processes(st: &State, min_mb: u64, by: &str) -> Value {
     let snap = st.last.read().unwrap().clone();
     let min = min_mb.max(1) << 20;
-    let mut items = Vec::new();
+    let mut rows: Vec<(f64, Value)> = Vec::new();
+    let mut offers = Vec::new();
+    let shown: std::collections::HashSet<String> = crate::winsys::app_exes(&mut st.sys.lock().unwrap()).into_iter().filter(|a| a.window).map(|a| a.name.to_lowercase()).collect();
+    let mut gpu: HashMap<String, f64> = HashMap::new();
+    for p in snap["windows"]["gpus"].as_array().into_iter().flatten().flat_map(|g| g["procs"].as_array().into_iter().flatten()) {
+        let e = gpu.entry(p[0].as_str().unwrap_or("").to_lowercase()).or_default();
+        *e = e.max(p[1].as_f64().unwrap_or(0.0));
+    }
+    let round = |v: f64| (v * 10.0).round() / 10.0;
+    // one row for the model, with the ids of what can be done to it
+    let mut add = |mem: u64, cpu: Option<f64>, gpu: f64, mut row: Value, acts: Vec<Value>| {
+        if mem < min && cpu.unwrap_or(0.0) < 1.0 && gpu < 1.0 {
+            return;
+        }
+        row["ram_gb"] = json!(gb(mem));
+        row["cpu_pct"] = json!(cpu.map(round));
+        if gpu > 0.0 {
+            row["gpu_pct"] = json!(round(gpu));
+        }
+        row["idle_days"] = json!(acts.first().and_then(|a| a["idle_secs"].as_i64()).map(|s| s / DAY));
+        row["ids"] = acts.iter().map(|a| a["id"].clone()).collect();
+        rows.push((match by { "cpu" => cpu.unwrap_or(0.0), "gpu" => gpu, _ => mem as f64 }, row));
+        offers.extend(acts.into_iter().map(|mut a| {
+            a["cpu"] = json!(cpu.map(round));
+            a
+        }));
+    };
     {
         let db = st.db.lock().unwrap();
         for g in snap["windows"]["groups"].as_array().into_iter().flatten() {
             let name = g["name"].as_str().unwrap_or("");
             let mem = g["mem"].as_u64().unwrap_or(0);
-            if mem >= min && !crate::winsys::protected_name(name) {
-                items.push(candidates::item("win_app", "ram", name.into(), format!("{} process(es) · Windows", g["count"]), mem,
-                    history::idle_secs(&db, "winapp", &name.to_lowercase()), json!({ "type": "win_kill", "name": name })));
+            if crate::winsys::protected_name(name) {
+                continue;
             }
+            let key = name.to_lowercase();
+            let idle = history::idle_secs(&db, "winapp", &key);
+            let act = |id: &str, kind: &str, resource: &str, gain: u64, action: Value| {
+                let mut a = candidates::item(kind, resource, name.into(), "Windows".into(), gain, idle, action);
+                a["id"] = json!(format!("{id}:{key}"));
+                a
+            };
+            let mut acts = Vec::new();
+            if shown.contains(&key) {
+                acts.push(act("close", "win_close", "ram", mem, json!({ "type": "win_close", "name": name })));
+            }
+            acts.push(act("force", "win_kill", "ram", mem, json!({ "type": "win_kill", "name": name })));
+            let now = priority_of(st, name);
+            for to in ["first", "slow", "normal"].into_iter().filter(|to| *to != now) {
+                acts.push(act(to, &format!("priority_{to}"), "cpu", 0, json!({ "type": "priority", "name": name, "to": to })));
+            }
+            let row = json!({ "name": name, "where": "Windows", "processes": g["count"], "window": shown.contains(&key), "cpu_priority": now });
+            add(mem, g["cpu"].as_f64(), gpu.get(&key).copied().unwrap_or(0.0), row, acts);
         }
         for d in snap["wsl"]["per_distro"].as_array().into_iter().flatten() {
             let dn = d["name"].as_str().unwrap_or("");
             for g in d["groups"].as_array().into_iter().flatten() {
                 let fam = g["name"].as_str().unwrap_or("");
-                if fam == "WSL (système)" || fam == "DevRes" || fam == "Système (systemd)" {
+                if fam == "WSL (système)" || fam == "Atlas" || fam == "Système (systemd)" {
                     continue;
                 }
                 let idle = history::idle_secs(&db, "group", &format!("{dn}/{fam}"));
-                for p in g["procs"].as_array().into_iter().flatten().filter(|p| p["rss"].as_u64().unwrap_or(0) >= min) {
+                for p in g["procs"].as_array().into_iter().flatten() {
                     let pid = p["pid"].as_i64().unwrap_or(0);
-                    items.push(candidates::item("wsl_proc", "ram", format!("{} ({pid})", p["name"].as_str().unwrap_or("")), format!("{fam} · {dn}"),
-                        p["rss"].as_u64().unwrap_or(0), idle, json!({ "type": "kill", "distro": dn, "pid": pid })));
+                    let mem = p["rss"].as_u64().unwrap_or(0);
+                    let act = candidates::item("wsl_proc", "ram", format!("{} ({pid})", p["name"].as_str().unwrap_or("")), format!("{fam} · {dn}"), mem, idle,
+                        json!({ "type": "kill", "distro": dn, "pid": pid }));
+                    add(mem, p["cpu_pct"].as_f64(), 0.0, json!({ "name": act["label"], "where": act["detail"] }), vec![act]);
                 }
             }
         }
         for e in snap["docker"]["engines"].as_array().into_iter().flatten() {
-            for c in e["containers"].as_array().into_iter().flatten().filter(|c| c["state"] == "running" && c["mem"].as_u64().unwrap_or(0) >= min) {
+            for c in e["containers"].as_array().into_iter().flatten().filter(|c| c["state"] == "running") {
                 let id = c["id"].as_str().unwrap_or("");
-                items.push(candidates::item("container", "ram", c["name"].as_str().unwrap_or("").into(), e["label"].as_str().unwrap_or("").into(),
-                    c["mem"].as_u64().unwrap_or(0), history::idle_secs(&db, "container", id),
-                    json!({ "type": "docker", "engine": e["id"], "kind": "container", "id": id, "op": "stop" })));
+                let mem = c["mem"].as_u64().unwrap_or(0);
+                let act = candidates::item("container", "ram", c["name"].as_str().unwrap_or("").into(), e["label"].as_str().unwrap_or("").into(), mem,
+                    history::idle_secs(&db, "container", id), json!({ "type": "docker", "engine": e["id"], "kind": "container", "id": id, "op": "stop" }));
+                add(mem, c["cpu_pct"].as_f64(), 0.0, json!({ "name": c["name"], "where": "Docker container" }), vec![act]);
             }
         }
     }
-    items.sort_by_key(|c| std::cmp::Reverse(c["gain"].as_u64().unwrap_or(0)));
-    let strict = st.settings.read().unwrap().ai.masking != "args";
-    let items = register(st, items);
+    rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+    register(st, offers);
     json!({
-        "note": "stopping a program loses its unsaved work; idle_days is null when DevRes has not watched it long enough",
-        "items": items.iter().take(80).map(|o| for_model(o, strict)).collect::<Vec<_>>(),
+        "note": "ids: close = like its X button, the app may ask to save; force = killed, unsaved work is lost; first / slow / normal = CPU priority, reversible, \
+            closes nothing (slow only applies while the CPU is saturated). idle_days is null when Atlas has not watched it long enough.",
+        "items": rows.into_iter().take(50).map(|r| r.1).collect::<Vec<_>>(),
     })
+}
+
+/// What was recorded between `from` and `to` minutes ago (7 days at most).
+pub fn past(st: &State, from: i64, to: i64) -> R<Value> {
+    let to = to.clamp(0, history::SAMPLE_DAYS * 1440 - 1);
+    let from = from.clamp(to + 1, history::SAMPLE_DAYS * 1440);
+    history::summary(&st.db.lock().unwrap(), (from - to) * 60, history::now() - to * 60).map_err(|e| e.to_string())
+}
+
+/// The read tools, by name (ai::tool_defs): the same for the assistant panel and MCP.
+pub fn read(st: &State, name: &str, a: &Value) -> R<Value> {
+    match name {
+        "overview" => Ok(overview(st)),
+        "list_cleanups" => Ok(list_cleanups(st)),
+        "list_processes" => Ok(list_processes(st, a["min_mb"].as_u64().unwrap_or(150), a["sort_by"].as_str().unwrap_or("ram"))),
+        "history" => past(st, a["from_minutes_ago"].as_i64().unwrap_or(60), a["to_minutes_ago"].as_i64().unwrap_or(0)),
+        "find_dev_caches" => Ok(find_dev_caches(st, a["min_idle_days"].as_i64().unwrap_or(30), a["distro"].as_str())),
+        "find_duplicates" => find_duplicates(st, a["folder"].as_str(), a["min_mb"].as_u64().unwrap_or(10)),
+        n => Err(format!("unknown tool {n}")),
+    }
 }
 
 // ---------- duplicates ----------
@@ -453,9 +548,11 @@ pub fn exec(st: &State, a: &Value) -> R<Option<u64>> {
         "compact" => compact(st, &s("path")).map(|v| Some(v["before"].as_u64().unwrap_or(0).saturating_sub(v["after"].as_u64().unwrap_or(0)))),
         "clean" => clean_path(st, &s("distro"), &s("path")).map(Some),
         "trash" => trash_path(&s("path")).map(|_| None),
+        "win_close" => crate::winsys::close(&s("name")).map(|_| None),
+        "priority" => set_priority(st, &s("name"), &s("to")).map(|_| None),
         "win_kill" => kill_windows(st, &s("name"), None).map(|_| None),
         "kill" => kill_wsl(st, &s("distro"), a["pid"].as_i64().unwrap_or(0), false).map(|_| None),
-        "uninstall" => Err("uninstalling a program is only possible from the DevRes window".into()),
+        "uninstall" => Err("uninstalling a program is only possible from the Atlas window".into()),
         t => Err(format!("unknown action {t}")),
     }
 }
@@ -471,12 +568,13 @@ pub fn run_offers(st: &State, ids: &[String], source: &str, allow: impl Fn(&Valu
             if let Err(e) = allow(&o) {
                 return json!({ "id": id, "label": o["label"], "ok": false, "error": e });
             }
+            let undo = (o["action"]["type"] == "priority").then(|| priority_of(st, o["action"]["name"].as_str().unwrap_or("")));
             match exec(st, &o["action"]) {
                 Ok(freed) => {
                     let gain = freed.unwrap_or(o["gain"].as_u64().unwrap_or(0));
                     let _ = history::add_cleanup(&st.db.lock().unwrap(), o["kind"].as_str().unwrap_or(""), o["label"].as_str().unwrap_or(""), gain, source);
                     st.offers.lock().unwrap().remove(id);
-                    json!({ "id": id, "label": o["label"], "ok": true, "estimated": o["gain"], "measured": freed })
+                    json!({ "id": id, "label": o["label"], "ok": true, "estimated": o["gain"], "measured": freed, "undo": undo })
                 }
                 Err(e) => json!({ "id": id, "label": o["label"], "ok": false, "error": e }),
             }
@@ -510,10 +608,47 @@ mod tests {
         assert!(matches!(mcp_policy(&c, &json!({ "type": "compact" })), McpPolicy::Forbid(_)));
         assert!(matches!(mcp_policy(&cfg("ask"), &volume), McpPolicy::Elicit));
         assert!(matches!(mcp_policy(&cfg("ask"), &stop), McpPolicy::Allow));
+        let close = json!({ "type": "win_close", "name": "chrome" });
+        assert!(needs_confirm(&cfg("safe"), &close));
+        assert!(!needs_confirm(&cfg("all"), &close));
         let kill = json!({ "type": "win_kill", "name": "chrome" });
-        assert!(needs_confirm(&cfg("safe"), &kill));
-        assert!(!needs_confirm(&cfg("all"), &kill));
-        assert!(matches!(mcp_policy(&cfg("all"), &kill), McpPolicy::Elicit));
+        assert!(needs_confirm(&cfg("all"), &kill)); // unsaved work is lost: always asks
+        assert!([close, kill].iter().all(|a| matches!(mcp_policy(&cfg("all"), a), McpPolicy::Elicit)));
+        let slow = json!({ "type": "priority", "name": "chrome", "to": "slow" });
+        assert!(needs_confirm(&cfg("ask"), &slow));
+        assert!(!needs_confirm(&cfg("safe"), &slow)); // reversible
+        assert!(matches!(mcp_policy(&cfg("ask"), &slow), McpPolicy::Allow));
+    }
+
+    #[test]
+    fn processes_offer_priorities_and_undo() {
+        let dir = std::env::temp_dir().join(format!("devres-ai-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let st = State::new(dir.clone());
+        *st.last.write().unwrap() = json!({
+            "windows": { "groups": [
+                { "name": "Big", "count": 3, "mem": 900u64 << 20, "cpu": 0.1 },
+                { "name": "Busy", "count": 1, "mem": 5u64 << 20, "cpu": 30.0 },
+                { "name": "Quiet", "count": 1, "mem": 5u64 << 20, "cpu": 0.0 },
+                { "name": "svchost", "count": 9, "mem": 900u64 << 20, "cpu": 9.0 },
+            ], "gpus": [{ "procs": [["big", 12.0, 0, "3D"]] }] },
+        });
+        let names = |by: &str| list_processes(&st, 150, by)["items"].as_array().unwrap().iter().map(|i| i["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(names("ram"), ["Big", "Busy"]); // small but busy counts, system and quiet do not
+        assert_eq!(names("cpu"), ["Busy", "Big"]);
+        assert_eq!(names("gpu"), ["Big", "Busy"]);
+        assert!(offer(&st, "first:svchost").is_none());
+        let r = run_offers(&st, &["slow:busy".into()], "ai", |_| Ok(()));
+        assert_eq!((&r[0]["ok"], &r[0]["undo"]), (&json!(true), &json!("normal")));
+        assert_eq!(crate::settings::load(&dir).cpu.slow, ["busy"]); // saved, not only in memory
+        names("cpu");
+        let r = run_offers(&st, &["first:busy".into()], "ai", |_| Ok(()));
+        assert_eq!(r[0]["undo"], "slow");
+        let s = st.settings.read().unwrap().clone();
+        assert_eq!((s.cpu.protect, s.cpu.slow), (vec!["busy".to_string()], vec![])); // in one list at most
+        assert!(set_priority(&st, "svchost", "slow").is_err());
+        drop(st);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

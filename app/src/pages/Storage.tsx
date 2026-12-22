@@ -93,7 +93,7 @@ export default function Storage() {
           };
           const R = 26, C = 2 * Math.PI * R;
           return (
-            <div key={target} role="button" tabIndex={0} className={`drive ${raised === target ? "raised" : ""} ${selected === target ? "on" : ""} ${p > 90 ? "bad" : p > 80 ? "warn" : ""}`}
+            <div key={target} role="button" tabIndex={0} className={`drive ${raised === target ? "raised" : ""} ${selected === target ? "on" : ""} ${p >= 80 ? "bad" : p >= 50 ? "warn" : "good"}`}
               onClick={click} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); click(); } }}>
               <div className="drive-top">
                 <div className="drive-ic">{v.removable ? <Usb size={18} /> : <HardDrive size={18} />}</div>

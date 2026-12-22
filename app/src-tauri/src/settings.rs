@@ -104,6 +104,28 @@ impl Default for Programs {
     }
 }
 
+/// Apps without a window that keep the CPU busy, and priority rules (lowercase names, without .exe).
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct Cpu {
+    /// % of the whole machine
+    pub hog_pct: f64,
+    pub hog_minutes: u32,
+    /// % of the machine from which a program gets its own band in the CPU chart
+    pub chart_pct: f64,
+    /// apps never reported (lowercase names)
+    pub hog_ignored: Vec<String>,
+    /// always go first (high priority)
+    pub protect: Vec<String>,
+    /// give way while the CPU is saturated
+    pub slow: Vec<String>,
+}
+impl Default for Cpu {
+    fn default() -> Self {
+        Self { hog_pct: 5.0, hog_minutes: 10, chart_pct: 2.0, hog_ignored: Vec::new(), protect: Vec::new(), slow: Vec::new() }
+    }
+}
+
 /// Local MCP server (HTTP on 127.0.0.1) for coding agents such as Claude Code.
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
@@ -126,12 +148,18 @@ pub struct Settings {
     pub language: String,
     /// system | light | dark
     pub theme: String,
+    /// main and second colour of the app, #rrggbb
+    pub accent: [String; 2],
+    /// behind the cards: neutral | tint | contrast
+    pub backdrop: String,
     /// keep collecting when the window is closed (tray)
     pub background: bool,
     pub autostart: bool,
     pub start_minimized: bool,
     pub interval_fg_ms: u64,
     pub interval_bg_ms: u64,
+    /// how often the process list behind the charts is recorded (never faster than the collection itself)
+    pub proc_history_secs: u64,
     pub modules: Modules,
     /// volume mount point ("C:\\") or "wsl:<distro>" -> off | free | scheduled | manual
     pub scan_modes: HashMap<String, String>,
@@ -142,6 +170,10 @@ pub struct Settings {
     pub ai: Ai,
     pub mcp: Mcp,
     pub programs: Programs,
+    pub cpu: Cpu,
+    pub profiles: Vec<crate::profiles::Profile>,
+    /// automatic tasks, none by default
+    pub rules: Vec<crate::rules::Rule>,
     /// cleanup suggestions the user chose to never see again (candidate ids)
     pub ignored: Vec<String>,
 }
@@ -151,11 +183,14 @@ impl Default for Settings {
         Self {
             language: "fr".into(),
             theme: "system".into(),
+            accent: ["#7c5cff".into(), "#22d3ee".into()],
+            backdrop: "neutral".into(),
             background: true,
             autostart: true,
             start_minimized: false,
             interval_fg_ms: 2000,
             interval_bg_ms: 30000,
+            proc_history_secs: 10,
             modules: Modules::default(),
             scan_modes: HashMap::new(),
             scan_every_hours: 24,
@@ -165,6 +200,9 @@ impl Default for Settings {
             ai: Ai::default(),
             mcp: Mcp::default(),
             programs: Programs::default(),
+            cpu: Cpu::default(),
+            profiles: Vec::new(),
+            rules: Vec::new(),
             ignored: Vec::new(),
         }
     }

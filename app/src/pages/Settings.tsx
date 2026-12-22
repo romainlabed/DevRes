@@ -1,13 +1,16 @@
-import { ReactNode, useEffect, useState } from "react";
+import { ReactNode, useEffect, useRef, useState } from "react";
 import { check, Update } from "@tauri-apps/plugin-updater";
-import { AppWindow, Bell, Cog, Cpu, Sparkles, Download, HardDrive, Monitor, Moon, Palette, Plug, Sun, EyeOff, ShieldAlert, PackageX, BrushCleaning, Wrench, ScanSearch, ScrollText, RefreshCw, Copy, FolderOpen } from "lucide-react";
-import { call, Settings as S } from "../api";
+import { AppWindow, Bell, Cog, Cpu, Sparkles, Download, HardDrive, Monitor, Moon, Palette, Plug, Sun, EyeOff, ShieldAlert, PackageX, BrushCleaning, Wrench, ScanSearch, ScrollText, RefreshCw, Copy, FolderOpen, Zap } from "lucide-react";
+import { call, Look, Settings as S } from "../api";
 import { useSettings, useSnap } from "../App";
+import { applyStyle } from "../accent";
+import { StyleChoice, styleName } from "../stylechoice";
 import { useT } from "../i18n";
 import { BusyIcon, Card, PillMenu, RangeField, Seg, Setting, Switch, useRunner, useUi } from "../ui";
+import { RulesCard } from "./Rules";
 import { AiProviderCard, AiRightsCard, AiUsageCard, McpCard } from "./Ai";
 
-type Tab = "appearance" | "general" | "modules" | "storage" | "programs" | "alerts" | "ai" | "integration" | "updates" | "logs";
+type Tab = "appearance" | "auto" | "general" | "modules" | "storage" | "programs" | "alerts" | "ai" | "integration" | "updates" | "logs";
 
 // the tab lives in location.hash so other screens can open one (e.g. "#ai" from the AI panel)
 const fromHash = () => (location.hash.slice(1) || "appearance") as Tab;
@@ -19,13 +22,38 @@ function LogsCard() {
   const load = () => call<{ path: string | null; text: string }>("get_logs", { n: 300 }).then(setLog);
   useEffect(() => { load(); }, []);
   return (
-    <Card title={t("Journal de DevRes")} sub={log?.path ?? undefined} icon={<ScrollText size={16} />}
+    <Card title={t("Journal d'Atlas")} sub={log?.path ?? undefined} icon={<ScrollText size={16} />}
       right={<div className="row" style={{ gap: 6 }}>
         <button className="btn sm" onClick={load}><RefreshCw size={13} />{t("Actualiser")}</button>
         <button className="btn sm" disabled={!log?.text} onClick={() => navigator.clipboard.writeText(log?.text ?? "")}><Copy size={13} />{t("Copier")}</button>
         <button className="btn sm" disabled={!log?.path} onClick={() => log?.path && call("open_path", { path: log.path })}><FolderOpen size={13} />{t("Ouvrir le dossier")}</button>
       </div>}>
       <pre className="logbox">{log ? (log.text || t("Journal vide.")) : "…"}</pre>
+    </Card>
+  );
+}
+
+/** Style of the app, or of the active profile when it has its own: what is on screen is what changes. Saved when the picker rests. */
+function StylePicker() {
+  const t = useT();
+  const { settings, update, profile } = useSettings();
+  const owner = profile?.style ? profile : undefined;
+  const shown = owner?.style ?? settings;
+  const [now, setNow] = useState<Look>(shown);
+  const save = useRef<(l: Look) => void>(() => {}), timer = useRef(0);
+  save.current = (l) => update(owner ? { profiles: settings.profiles.map((p) => (p.id === owner.id ? { ...p, style: l } : p)) } : l);
+  useEffect(() => setNow({ accent: shown.accent, backdrop: shown.backdrop }), [owner?.id]);
+  const pick = (l: Look, wait = 0) => {
+    setNow(l); applyStyle(l);
+    clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => save.current(l), wait);
+  };
+  const known = styleName(now);
+  return (
+    <Card title={owner ? t("Style du profil {name}", { name: owner.name }) : t("Style")} icon={<Palette size={16} />}
+      sub={owner ? t("Ce profil est actif : vous changez son style. Celui de l'app revient quand vous le quittez.") : t("Un clic change toute l'app. Le vert, l'orange et le rouge qui indiquent un niveau restent les mêmes.")}
+      right={<span className="badge acc">{known ? t(known) : t("Personnalisé")}</span>}>
+      <StyleChoice value={now} onPick={pick} />
     </Card>
   );
 }
@@ -46,11 +74,12 @@ export default function Settings() {
   const [excl, setExcl] = useState(s.exclusions.join("\n"));
   const mod = (p: Partial<S["modules"]>) => update({ modules: { ...s.modules, ...p } });
   const al = (p: Partial<S["alerts"]>) => update({ alerts: { ...s.alerts, ...p } });
+  const cp = (p: Partial<S["cpu"]>) => update({ cpu: { ...s.cpu, ...p } });
   const pr = (p: Partial<S["programs"]>) => update({ programs: { ...s.programs, ...p } });
   const volumes = snap?.storage?.volumes ?? [];
 
   const sections: [Tab, string, string, ReactNode, ReactNode][] = [
-    ["appearance", t("Apparence"), t("Thème et langue de l'application."), <Palette size={17} />, (
+    ["appearance", t("Apparence"), t("Thème, couleurs et langue de l'application."), <Palette size={17} />, (<>
       <Card>
         <Setting title={t("Thème")}>
           <Seg value={s.theme} onChange={(v) => update({ theme: v })} options={[["system", <><Monitor size={14} />{t("Système")}</>], ["light", <><Sun size={14} />{t("Clair")}</>], ["dark", <><Moon size={14} />{t("Sombre")}</>]]} />
@@ -59,8 +88,9 @@ export default function Settings() {
           <Seg value={s.language} onChange={(v) => update({ language: v })} options={[["fr", "Français"], ["en", "English"]]} />
         </Setting>
       </Card>
-    )],
-    ["general", t("Général"), t("Démarrage, collecte des mesures et historique."), <Cog size={17} />, (
+      <StylePicker />
+    </>)],
+    ["general", t("Général"), t("Démarrage, collecte des mesures et historique."), <Cog size={17} />, (<>
       <Card>
         <Setting title={t("Collecte en arrière-plan")} desc={t("Continue à mesurer quand la fenêtre est fermée (icône dans la barre des tâches). Sinon, seulement quand elle est ouverte.")}>
           <Switch checked={s.background} onChange={(v) => update({ background: v })} />
@@ -69,12 +99,23 @@ export default function Settings() {
         <Setting title={t("Démarrer réduite")}><Switch checked={s.start_minimized} onChange={(v) => update({ start_minimized: v })} /></Setting>
         <Setting title={t("Fréquence fenêtre ouverte")}><RangeField value={s.interval_fg_ms / 1000} min={1} max={30} def={2} onChange={(v) => update({ interval_fg_ms: v * 1000 })} unit="s" /></Setting>
         <Setting title={t("Fréquence en arrière-plan")}><RangeField value={s.interval_bg_ms / 1000} min={10} max={600} step={10} def={30} onChange={(v) => update({ interval_bg_ms: v * 1000 })} unit="s" /></Setting>
+        <Setting title={t("Fréquence de l'historique des processus")} desc={t("La liste affichée en cliquant sur le graphique, gardée 7 jours. Fenêtre fermée, elle suit la fréquence en arrière-plan.")}><RangeField value={s.proc_history_secs} min={5} max={60} step={5} def={10} onChange={(v) => update({ proc_history_secs: v })} unit="s" /></Setting>
         <Setting title={t("Conservation de l'historique")}><RangeField value={s.retention_days} min={7} max={365} def={90} onChange={(v) => update({ retention_days: v })} unit={t("jours")} /></Setting>
       </Card>
+      <Card title={t("Graphiques par programme")} icon={<Cpu size={16} />}>
+        <Setting title={t("Nommer un programme à partir de")} desc={t("Dès qu'il atteint ce niveau, il a sa couleur dans le graphique. En dessous, il retourne dans « Tout le reste ».")}><RangeField value={s.cpu.chart_pct} min={1} max={10} def={2} onChange={(v) => cp({ chart_pct: v })} unit="%" /></Setting>
+      </Card>
+      <Card title={t("Processeur occupé en arrière-plan")} icon={<Cpu size={16} />}>
+        <Setting title={t("Signaler à partir de")} desc={t("Part de tout le processeur, pour une app sans fenêtre.")}><RangeField value={s.cpu.hog_pct} min={1} max={50} def={5} onChange={(v) => cp({ hog_pct: v })} unit="%" /></Setting>
+        <Setting title={t("Pendant au moins")}><RangeField value={s.cpu.hog_minutes} min={1} max={60} def={10} onChange={(v) => cp({ hog_minutes: v })} unit="min" /></Setting>
+        {s.cpu.hog_ignored.map((n) => (
+          <Setting key={n} title={n} desc={t("Jamais signalée")}><button className="btn sm" onClick={() => cp({ hog_ignored: s.cpu.hog_ignored.filter((x) => x !== n) })}>{t("Signaler à nouveau")}</button></Setting>
+        ))}
+      </Card></>
     )],
-    ["modules", t("Modules"), t("Ce que DevRes mesure."), <Cpu size={17} />, (
+    ["modules", t("Modules"), t("Ce qu'Atlas mesure."), <Cpu size={17} />, (
       <Card>
-        <Setting title={t("Mémoire Windows")}><Switch checked={s.modules.ram_windows} onChange={(v) => mod({ ram_windows: v })} /></Setting>
+        <Setting title={t("Mémoire et processeur Windows")}><Switch checked={s.modules.ram_windows} onChange={(v) => mod({ ram_windows: v })} /></Setting>
         <Setting title={t("Mémoire WSL")}><Switch checked={s.modules.ram_wsl} onChange={(v) => mod({ ram_wsl: v })} /></Setting>
         <Setting title={t("Docker (conteneurs, images, volumes)")}><Switch checked={s.modules.docker} onChange={(v) => mod({ docker: v })} /></Setting>
         <Setting title={t("Stockage (volumes, disques virtuels, analyses)")}><Switch checked={s.modules.storage} onChange={(v) => mod({ storage: v })} /></Setting>
@@ -140,7 +181,7 @@ export default function Settings() {
         <Setting title={t("Toolchains en plusieurs versions")} desc={t("JDK, SDK .NET, Python, Node.js, Unity, Visual Studio, SDK Android.")}><Switch checked={s.programs.toolchains} onChange={(v) => pr({ toolchains: v })} /></Setting>
         <Setting title={t("Envoyer la liste des programmes à l'IA")} desc={t("Noms, tailles, dates : l'assistant peut recommander quoi désinstaller, jamais le faire.")}><Switch checked={s.programs.ai} onChange={(v) => pr({ ai: v })} /></Setting>
         <Setting title={t("Mises à jour avec winget")}><Switch checked={s.programs.winget} onChange={(v) => pr({ winget: v })} /></Setting>
-        <Setting title={t("Vérification des mises à jour")} desc={t("Auto : au lancement de DevRes, puis toutes les 6 h.")}>
+        <Setting title={t("Vérification des mises à jour")} desc={t("Auto : au lancement d'Atlas, puis toutes les 6 h.")}>
           <Seg value={s.programs.winget_every} onChange={(v) => pr({ winget_every: v })} options={[["manual", t("Manuelle")], ["auto", t("Auto")], ["daily", t("Quotidienne")], ["weekly", t("Hebdomadaire")]]} />
         </Setting>
       </Card>
@@ -154,12 +195,13 @@ export default function Settings() {
         <Setting title={t("Disque virtuel gonflé de plus de")}><RangeField value={s.alerts.vhdx_bloat_gb} min={1} max={200} def={20} onChange={(v) => al({ vhdx_bloat_gb: v })} unit={t("Go")} /></Setting>
       </Card>
     )],
+    ["auto", t("Tâches automatiques"), t("Atlas agit ou vous prévient tout seul quand le PC sature."), <Zap size={17} />, <RulesCard />],
     ["ai", t("Assistant IA"), t("Fournisseur, modèle, consommation et droits accordés au panneau IA."), <Sparkles size={17} />, (<>
       <AiProviderCard />
       <AiUsageCard />
       <AiRightsCard />
     </>)],
-    ["integration", t("Intégration"), t("Connecter DevRes à Claude Code et aux autres agents de code."), <Plug size={17} />, <McpCard />],
+    ["integration", t("Intégration"), t("Connecter Atlas à Claude Code et aux autres agents de code."), <Plug size={17} />, <McpCard />],
     ["logs", t("Journal"), t("Erreurs et actions récentes, à joindre à un rapport de bug."), <ScrollText size={17} />, <LogsCard />],
     ["updates", t("Mises à jour"), t("Version installée et mises à jour automatiques."), <Download size={17} />, (
       <Card>

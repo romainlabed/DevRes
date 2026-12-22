@@ -86,6 +86,8 @@ pub struct Container {
     pub anon: u64,
     pub file: u64,
     pub cpu_ns: u64,
+    /// % of the PC, filled by the collector from two reads
+    pub cpu_pct: Option<f64>,
 }
 
 pub fn containers(t: &Transport, pool: &Pool) -> Result<Vec<Container>, String> {
@@ -107,6 +109,7 @@ pub fn containers(t: &Transport, pool: &Pool) -> Result<Vec<Container>, String> 
             anon: 0,
             file: 0,
             cpu_ns: 0,
+            cpu_pct: None,
         })
         .collect();
     // one-shot stats, in parallel (each call takes ~100 ms)
@@ -168,14 +171,14 @@ fn safe_id(id: &str) -> Result<(), String> {
     }
 }
 
-/// kind: container|image|volume|build_cache|project ; op: start|stop|remove|prune
+/// kind: container|image|volume|build_cache|project ; op: start|stop|pause|unpause|remove|prune
 pub fn action(t: &Transport, pool: &Pool, kind: &str, id: &str, op: &str) -> Result<String, String> {
     if kind != "build_cache" {
         safe_id(id)?;
     }
     let enc = id.replace('/', "%2F").replace(':', "%3A").replace('@', "%40");
     match (kind, op) {
-        ("container", "start" | "stop" | "restart") => send(t, pool, "POST", &format!("/containers/{id}/{op}")),
+        ("container", "start" | "stop" | "restart" | "pause" | "unpause") => send(t, pool, "POST", &format!("/containers/{id}/{op}")),
         ("container", "remove") => send(t, pool, "DELETE", &format!("/containers/{id}")),
         ("image", "remove") => send(t, pool, "DELETE", &format!("/images/{enc}")),
         ("volume", "remove") => send(t, pool, "DELETE", &format!("/volumes/{enc}")),

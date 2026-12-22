@@ -24,19 +24,29 @@ export function Card({ title, sub, icon, right, children, flush, className = "" 
   );
 }
 
-export function Stat({ label, value, hint, icon, hero, onClick, disabled }: {
-  label: ReactNode; value: number | null | undefined; hint?: ReactNode; icon?: ReactNode; hero?: boolean; onClick?: () => void; disabled?: boolean;
+/** `value` in bytes, or `text` as [number, unit]. */
+/** Colour of a use in %, the same everywhere: green, orange from 50, red from 80. */
+export const level = (v: number) => (v >= 80 ? "bad" : v >= 50 ? "warn" : "good");
+/** Colour of a temperature in °C. */
+export const heat = (v: number) => (v >= 90 ? "bad" : v >= 70 ? "warn" : "good");
+
+/** Tile. `back`: a Spark that fades behind the text; `tone`: colour of the whole tile (a CSS variable, `tile` by default); `hero`: the action of the page, in the accent colour. */
+export function Stat({ label, value, text, hint, icon, hero, onClick, disabled, back, tone = hero ? "accent" : "tile" }: {
+  label: ReactNode; value?: number | null; text?: [string, string]; hint?: ReactNode; icon?: ReactNode; hero?: boolean; onClick?: () => void; disabled?: boolean; back?: ReactNode; tone?: string;
 }) {
-  const [v, u] = bytesParts(value);
+  const [v, u] = text ?? bytesParts(value);
   const body = (
     <>
-      <div className="label">{icon}{label}{onClick && <ArrowRight size={15} className="go" />}</div>
-      <div className="value">{v}<small>{u}</small></div>
-      {hint && <div className="hint">{hint}</div>}
+      <div className="dial-head"><span className="dial-ic">{icon}</span><span className="ellipsis">{label}</span>{onClick && <ArrowRight size={15} className="go" />}</div>
+      <div className="dial-mid">
+        {back && <div className="dial-chart">{back}</div>}
+        <div className="dial-value">{v}<small>{u}</small></div>
+        {hint && <div className="dial-sub">{hint}</div>}
+      </div>
     </>
   );
-  const cls = `card stat ${hero ? "hero" : ""}`;
-  return onClick ? <button type="button" className={`${cls} clickable`} onClick={onClick} disabled={disabled}>{body}</button> : <div className={cls}>{body}</div>;
+  const cls = `card stat dial tile ${hero ? "hero" : ""}`, style = { ["--lv" as string]: `var(--${tone})` };
+  return onClick ? <button type="button" className={`${cls} clickable`} style={style} onClick={onClick} disabled={disabled}>{body}</button> : <div className={cls} style={style}>{body}</div>;
 }
 
 /** Segmented bar: segments are [value, className]; total is the full width. */
@@ -407,7 +417,7 @@ function wrap(s: string, n: number, max: number): string[] {
 function Cell(props: any) {
   const { x, y, width, height, name, size, depth, index, onPick, root, color, sub, icon } = props;
   if (depth !== 1 || width < 2 || height < 2) return null;
-  const fill = color ?? "var(--s1)";
+  const fill = color ?? "var(--tile)";
   const label = String(name);
   const txt = { fill: "#fff", style: { pointerEvents: "none" as const } };
   const sizeLine = `${bytes(size)}${root?.size ? ` · ${Math.round((size / root.size) * 100)} %` : ""}`;
@@ -498,16 +508,19 @@ export function TreemapView({ root, onLeaf, height = 380 }: { root: TreeNode; on
   );
 }
 
-export function ChartTip({ active, payload, label, fmt }: any) {
+/** `last`: sorts the values, biggest first, and keeps this one at the bottom. */
+export function ChartTip({ active, payload, label, fmt, val = bytes, note, last }: any) {
   if (!active || !payload?.length) return null;
+  const rows = payload.filter((p: any) => p.value > 1e-3).reverse();
+  if (last) rows.sort((a: any, b: any) => +(a.dataKey === last) - +(b.dataKey === last) || b.value - a.value);
   return (
     <div className="tip">
-      <div className="t">{fmt ? fmt(label) : label}</div>
-      {[...payload].reverse().map((p: any) => (
+      <div className="t">{fmt ? fmt(label) : label}{note?.(payload[0].payload.src)}</div>
+      {rows.map((p: any) => (
         <div className="r" key={p.dataKey}>
           <span className="sw" style={{ background: p.color }} />
           {p.name}
-          <b>{bytes(p.value ?? 0)}</b>
+          <b>{val(p.value ?? 0)}</b>
         </div>
       ))}
     </div>

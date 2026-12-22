@@ -14,7 +14,7 @@ pub struct Icon {
 }
 
 static CACHE: Mutex<Option<HashMap<String, Option<Icon>>>> = Mutex::new(None);
-const SIZE: i32 = 48;
+pub const SIZE: i32 = 48;
 
 /// Icons for (key, source) pairs; source is "path[,index]" (exe, dll, ico) or a .png path. Cached for the session.
 pub fn icons(sources: Vec<(String, String)>) -> HashMap<String, Icon> {
@@ -50,8 +50,52 @@ fn load(src: &str) -> Option<Icon> {
         }
         extract(file, index)?
     };
+    icon(w, h, rgba)
+}
+
+fn icon(w: u32, h: u32, rgba: Vec<u8>) -> Option<Icon> {
     let png = encode_png(w, h, &rgba)?;
     Some(Icon { src: format!("data:image/png;base64,{}", base64(&png)), color: dominant(&rgba) })
+}
+
+/// Logo of a SIZE × SIZE bitmap given by the shell; frees it.
+pub fn from_bitmap(bmp: windows::Win32::Graphics::Gdi::HBITMAP) -> Option<Icon> {
+    let px = unsafe {
+        let px = pixels(bmp);
+        let _ = windows::Win32::Graphics::Gdi::DeleteObject(bmp.into());
+        px
+    };
+    icon(SIZE as u32, SIZE as u32, px?)
+}
+
+/// RGBA of a SIZE × SIZE bitmap.
+unsafe fn pixels(bmp: windows::Win32::Graphics::Gdi::HBITMAP) -> Option<Vec<u8>> {
+    use windows::Win32::Graphics::Gdi::*;
+    let mut bmi = BITMAPINFO::default();
+    bmi.bmiHeader = BITMAPINFOHEADER {
+        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: SIZE,
+        biHeight: -SIZE,
+        biPlanes: 1,
+        biBitCount: 32,
+        ..Default::default()
+    };
+    let mut px = vec![0u8; (SIZE * SIZE * 4) as usize];
+    let dc = GetDC(None);
+    let lines = GetDIBits(dc, bmp, 0, SIZE as u32, Some(px.as_mut_ptr() as _), &mut bmi, DIB_RGB_COLORS);
+    ReleaseDC(None, dc);
+    if lines != SIZE {
+        return None;
+    }
+    // BGRA → RGBA; old icons have no alpha channel: treat them as opaque
+    let no_alpha = px.chunks(4).all(|c| c[3] == 0);
+    for c in px.chunks_mut(4) {
+        c.swap(0, 2);
+        if no_alpha {
+            c[3] = 255;
+        }
+    }
+    Some(px)
 }
 
 /// Store logos are often only shipped as "Logo.scale-200.png" next to the declared "Logo.png": take the largest scale.
@@ -130,30 +174,7 @@ fn extract(file: &str, index: i32) -> Option<(u32, u32, Vec<u8>)> {
         let ok = GetIconInfo(icon[0], &mut info).is_ok();
         let mut rgba = None;
         if ok && !info.hbmColor.is_invalid() {
-            let mut bmi = BITMAPINFO::default();
-            bmi.bmiHeader = BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: SIZE,
-                biHeight: -SIZE,
-                biPlanes: 1,
-                biBitCount: 32,
-                ..Default::default()
-            };
-            let mut px = vec![0u8; (SIZE * SIZE * 4) as usize];
-            let dc = GetDC(None);
-            let lines = GetDIBits(dc, info.hbmColor, 0, SIZE as u32, Some(px.as_mut_ptr() as _), &mut bmi, DIB_RGB_COLORS);
-            ReleaseDC(None, dc);
-            if lines == SIZE {
-                // BGRA → RGBA; old icons have no alpha channel: treat them as opaque
-                let no_alpha = px.chunks(4).all(|c| c[3] == 0);
-                for c in px.chunks_mut(4) {
-                    c.swap(0, 2);
-                    if no_alpha {
-                        c[3] = 255;
-                    }
-                }
-                rgba = Some((SIZE as u32, SIZE as u32, px));
-            }
+            rgba = pixels(info.hbmColor).map(|px| (SIZE as u32, SIZE as u32, px));
         }
         if !info.hbmColor.is_invalid() {
             let _ = DeleteObject(info.hbmColor.into());

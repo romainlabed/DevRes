@@ -164,9 +164,11 @@ function palette(g: number, dark: boolean) {
 
 const swatch = (g: number) => ({ background: `oklch(0.62 ${g < 0 ? 0.012 : 0.12} ${g < 0 ? 260 : HUES[g]})` });
 
-export function FileMap({ root, height = 540, onExpand, actions, kindOf, help }: {
+export function FileMap({ root, height = 540, onExpand, actions, kindOf, help, fmt = bytes }: {
   /** A new root with the same names (live data) keeps the current folder, selection and hidden items. */
   root: TreeNode;
+  /** Formats the sizes, bytes by default. */
+  fmt?: (n: number) => string;
   /** Type shown in the tooltip (default: file type from the extension). */
   kindOf?: (n: TreeNode) => string;
   /** Hint shown when nothing is selected. */
@@ -257,7 +259,7 @@ export function FileMap({ root, height = 540, onExpand, actions, kindOf, help }:
           if (b.h > 44) {
             g.fillStyle = "rgba(255,255,255,.75)";
             g.font = `500 11px ${font}`;
-            g.fillText(fit(bytes(b.n.size), b.w - 14), b.x + 7, b.y + 32);
+            g.fillText(fit(fmt(b.n.size), b.w - 14), b.x + 7, b.y + 32);
           }
         }
       }
@@ -266,7 +268,7 @@ export function FileMap({ root, height = 540, onExpand, actions, kindOf, help }:
         const p = palette(fr2.g, dark);
         g.fillStyle = fr2.level === 0 ? p.head : p.frame;
         g.fillRect(fr2.x, fr2.y, fr2.w, fr2.head);
-        const size = bytes(fr2.n.size);
+        const size = fmt(fr2.n.size);
         g.font = `500 ${fr2.level === 0 ? 11.5 : 10.5}px ${font}`;
         const sw = g.measureText(size).width;
         g.fillStyle = "rgba(255,255,255,.7)";
@@ -330,7 +332,7 @@ export function FileMap({ root, height = 540, onExpand, actions, kindOf, help }:
             </span>
           ))}
         </div>
-        <span className="fmap-total">{hiddenSize ? <><small>{t("affiché")}</small>{bytes(Math.max(0, cur.size - hiddenSize))}<small>/ {bytes(cur.size)}</small></> : bytes(cur.size)}</span>
+        <span className="fmap-total">{hiddenSize ? <><small>{t("affiché")}</small>{fmt(Math.max(0, cur.size - hiddenSize))}<small>/ {fmt(cur.size)}</small></> : fmt(cur.size)}</span>
       </div>
       <div ref={wrap} className="fmap" style={{ height }} onMouseLeave={() => setHover(null)}>
         <canvas ref={cv}
@@ -344,7 +346,7 @@ export function FileMap({ root, height = 540, onExpand, actions, kindOf, help }:
             <div className="hl" style={{ left: hover.b.x, top: hover.b.y, width: hover.b.w, height: hover.b.h }} />
             <div className="tip" style={{ left: Math.max(4, Math.min(hover.mx + 14, W - 392)), top: hover.my + 16 > height - 90 ? hover.my - 90 : hover.my + 16 }}>
               <div className="r" style={{ marginTop: 0 }}><span className="sw" style={swatch(hover.b.g)} /><b className="ellipsis">{name(hover.b.n)}</b></div>
-              <div className="r">{bytes(hover.b.n.size)}{share(hover.b.n)} · {kind(hover.b.n)}</div>
+              <div className="r">{fmt(hover.b.n.size)}{share(hover.b.n)} · {kind(hover.b.n)}</div>
               {hover.b.n.path && <div className="p">{hover.b.n.path}</div>}
             </div>
           </>
@@ -356,7 +358,7 @@ export function FileMap({ root, height = 540, onExpand, actions, kindOf, help }:
           <>
             <span className="ic" style={swatch(sel.g)} />
             <div className="txt">
-              <div className="ellipsis"><b>{name(sel.n)}</b> <span className="muted">{bytes(sel.n.size)}{share(sel.n)} · {kind(sel.n)}</span></div>
+              <div className="ellipsis"><b>{name(sel.n)}</b> <span className="muted">{fmt(sel.n.size)}{share(sel.n)} · {kind(sel.n)}</span></div>
               <div className="p ellipsis" title={sel.n.path ?? ""}>{sel.n.path}</div>
             </div>
             {isDir(sel.n) && <button className="btn sm" onClick={() => zoom(sel.n, sel)}><Folder size={13} />{t("Ouvrir")}</button>}
@@ -371,12 +373,12 @@ export function FileMap({ root, height = 540, onExpand, actions, kindOf, help }:
         {legend.map(([n, gi]) => (
           <button key={n.path ?? n.name} className={`chip ${hidden.has(n) ? "off" : ""}`} title={t("Clic droit : masquer ou réafficher")}
             onClick={() => (hidden.has(n) ? toggle(n) : isDir(n) && zoom(n))} onContextMenu={(e) => { e.preventDefault(); toggle(n); }}>
-            <i className="sw" style={swatch(gi)} />{name(n)}<b>{bytes(n.size)}</b>
+            <i className="sw" style={swatch(gi)} />{name(n)}<b>{fmt(n.size)}</b>
           </button>
         ))}
         {hiddenOther.map((n) => (
           <button key={n.path ?? n.name} className="chip off" title={n.path ?? ""} onClick={() => toggle(n)}>
-            <EyeOff size={12} />{name(n)}<b>{bytes(n.size)}</b>
+            <EyeOff size={12} />{name(n)}<b>{fmt(n.size)}</b>
           </button>
         ))}
         {hidden.size > 0 && <button className="chip" onClick={() => setHidden(new Set())}><RotateCcw size={12} />{t("Tout réafficher")}</button>}

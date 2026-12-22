@@ -870,7 +870,7 @@ pub fn trash_leftover(path: &str) -> R<()> {
     let low = path.to_lowercase();
     let mut offered = LEFTOVERS.lock().unwrap();
     if !offered.contains(&low) {
-        return Err("refused: not a leftover DevRes offered".into());
+        return Err("refused: not a leftover Atlas offered".into());
     }
     let p = Path::new(path);
     if !p.is_absolute() || !p.is_dir() || shared_folder(p) {

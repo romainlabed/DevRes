@@ -19,14 +19,14 @@ function reasonText(t: ReturnType<typeof useT>, r: Reason): string {
     case "no_remove": return t("L'éditeur interdit sa désinstallation.");
     case "system": return t("Composant système de Windows.");
     case "driver": return t("Pilote matériel : le retirer peut couper l'affichage, le son ou le réseau.");
-    case "self": return t("C'est DevRes lui-même : désinstallez-le depuis les Paramètres de Windows.");
-    case "webview2": return t("WebView2 affiche DevRes et beaucoup d'autres applications (Teams, Outlook…).");
+    case "self": return t("C'est Atlas lui-même : désinstallez-le depuis les Paramètres de Windows.");
+    case "webview2": return t("WebView2 affiche Atlas et beaucoup d'autres applications (Teams, Outlook…).");
     case "wsl": return n ? t("{n} distribution(s) WSL en dépendent : elles ne démarreront plus.", { n }) : t("Plus aucune distribution WSL ne pourra démarrer.");
     case "docker": { const [c, i, v] = r.n as number[]; return t("Docker Desktop emporte ses conteneurs ({c}), images ({i}) et volumes ({v}) : leurs données sont perdues.", { c, i, v }); }
     case "msvc": return t("La toolchain Rust (MSVC) utilise ses outils de compilation : cargo build échouera.");
     case "required": return t("{n} programme(s) en dépendent sans autre version installée pour prendre le relais.", { n });
     case "covered": return t("{n} programme(s) l'utilisent, mais une autre version installée peut prendre le relais.", { n });
-    case "shared": return t("Composant partagé : d'autres programmes peuvent en dépendre sans que DevRes puisse le voir.");
+    case "shared": return t("Composant partagé : d'autres programmes peuvent en dépendre sans qu'Atlas puisse le voir.");
     case "runtime": return t("Aucun programme détecté ne l'utilise, mais des outils en ligne de commande ou des scripts peuvent en avoir besoin.");
     case "children": return t("Inclut {n} mise(s) à jour ou composant(s), retirés avec lui.", { n });
     case "part_of": return t("Fait partie d'un autre programme : désinstallez plutôt le programme principal.");
@@ -91,7 +91,7 @@ export function useUninstall() {
     if (list.some((p) => p.scope === "machine")) steps.push(t("Windows demande les droits administrateur (UAC)."));
     if (list.some((p) => p.source === "store")) steps.push(t("Les applications du Store sont retirées pour votre compte, sans droits administrateur."));
     if (list.length > 1 && cfg.restore_point) steps.push(t("Un point de restauration système est créé avant (UAC)."));
-    if (cfg.leftovers) steps.push(t("Ensuite, DevRes cherche les dossiers restés et vous propose de les mettre à la Corbeille."));
+    if (cfg.leftovers) steps.push(t("Ensuite, Atlas cherche les dossiers restés et vous propose de les mettre à la Corbeille."));
     const body: ReactNode = one ? (
       <>
         <Reasons list={one.reasons} />
@@ -126,7 +126,7 @@ export function useUninstall() {
         }
         return r;
       } finally { onDone(); }
-    }, { confirm: dialog([p]), label: t("Désinstallation de {name}…", { name: p.name }), kind: "uninstall", progress: t("Le désinstalleur peut s'ouvrir ou demander l'autorisation (UAC). Ne fermez pas DevRes."), done: (r) => t("{name} désinstallé · {n} libérés", { name: p.name, n: bytes(r.gain) }) });
+    }, { confirm: dialog([p]), label: t("Désinstallation de {name}…", { name: p.name }), kind: "uninstall", progress: t("Le désinstalleur peut s'ouvrir ou demander l'autorisation (UAC). Ne fermez pas Atlas."), done: (r) => t("{name} désinstallé · {n} libérés", { name: p.name, n: bytes(r.gain) }) });
     if (r) offerLeftovers(p.name, r.leftovers); // after the progress popup, not over it
     return r;
   };
@@ -153,7 +153,7 @@ export function useUninstall() {
       if (!removed) throw new Error(t("aucun programme n'a été désinstallé"));
       return { freed, removed, failed, left };
     }, {
-      confirm: dialog(list), label: t("Désinstallation de {n} programmes…", { n: list.length }), kind: "uninstall-batch", progress: t("Les désinstalleurs s'ouvrent l'un après l'autre. Ne fermez pas DevRes."),
+      confirm: dialog(list), label: t("Désinstallation de {n} programmes…", { n: list.length }), kind: "uninstall-batch", progress: t("Les désinstalleurs s'ouvrent l'un après l'autre. Ne fermez pas Atlas."),
       done: (r) => r.failed.length ? t("{n} désinstallés · {s} libérés · toujours là : {f}", { n: r.removed, s: bytes(r.freed), f: r.failed.join(", ") }) : t("{n} désinstallés · {s} libérés", { n: r.removed, s: bytes(r.freed) }),
     });
     if (r) offerLeftovers(t("ces programmes"), r.left);
@@ -180,7 +180,7 @@ const lastLabel = (t: ReturnType<typeof useT>, p: Program, since: number | null)
 export type ProgIcon = { src: string; color: string | null };
 
 /** The program's colour: its logo's, toned so white labels stay readable; else a stable hue from its name. */
-export function tint(p: Program, icon?: ProgIcon) {
+export function tint(p: { name: string }, icon?: ProgIcon) {
   if (icon?.color) return `oklch(from ${icon.color} 0.6 clamp(0.09, c, 0.16) h)`;
   let h = 0;
   for (const ch of p.name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
@@ -233,7 +233,7 @@ function Row({ p, since, checked, onCheck, onOpen, reload, icon, ratio }: {
 }
 
 const labels = (t: ReturnType<typeof useT>) => ({
-  SRC: { devres: t("vu en cours d'exécution par DevRes"), userassist: t("lancé depuis le menu Démarrer ou l'Explorateur"), prefetch: t("Prefetch de Windows") } as Record<string, string>,
+  SRC: { devres: t("vu en cours d'exécution par Atlas"), userassist: t("lancé depuis le menu Démarrer ou l'Explorateur"), prefetch: t("Prefetch de Windows") } as Record<string, string>,
   INST: { registry: t("date de l'installeur"), key: t("approximatif : dernière modification de l'entrée"), store: t("Microsoft Store") } as Record<string, string>,
 });
 
@@ -384,7 +384,7 @@ function useWinget() {
   const upgrade = (u: WingetUpdate) => run(u.id,
     // the backend re-checks the list after winget ran: it is the truth, success or not
     async () => { try { return await call<string>("winget_upgrade", { id: u.id }); } finally { load(); } }, {
-      label: t("Mise à jour de {name}…", { name: u.name }), kind: "winget-upgrade", progress: t("winget télécharge et installe : cela peut prendre quelques minutes. Ne fermez pas DevRes."),
+      label: t("Mise à jour de {name}…", { name: u.name }), kind: "winget-upgrade", progress: t("winget télécharge et installe : cela peut prendre quelques minutes. Ne fermez pas Atlas."),
       confirm: { title: t("Mettre à jour {name} ?", { name: u.name }), body: t("winget télécharge et installe la version {v}. L'installeur peut demander les droits administrateur. Fermez le programme avant si il est ouvert.", { v: u.available }) },
       done: () => t("{name} mis à jour", { name: u.name }),
     });
@@ -607,7 +607,7 @@ export default function Programs() {
   const shown = all ? list : list.slice(0, 80);
   const focus = (key: string) => setDetail(key);
   const dp = detail ? data?.items.find((x) => x.key === detail) : undefined;
-  const sources = [t("historique DevRes depuis le {d}", { d: date(data?.since) }), data?.userassist && t("menu Démarrer et Explorateur"), cfg.prefetch && data?.prefetch_ts && t("Prefetch du {d}", { d: date(data.prefetch_ts) })].filter(Boolean).join(" · ");
+  const sources = [t("historique Atlas depuis le {d}", { d: date(data?.since) }), data?.userassist && t("menu Démarrer et Explorateur"), cfg.prefetch && data?.prefetch_ts && t("Prefetch du {d}", { d: date(data.prefetch_ts) })].filter(Boolean).join(" · ");
 
   return (
     <div className="page">

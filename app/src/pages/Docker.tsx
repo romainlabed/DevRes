@@ -64,7 +64,7 @@ function EngineView({ e }: { e: Engine }) {
                       <td className="grow"><div className="name ellipsis" title={c.name}>{c.name}</div><div className="muted mono ellipsis" title={c.image}>{c.image}</div></td>
                       <td className="muted"><div className="ellipsis" style={{ maxWidth: 130 }} title={c.project ?? ""}>{c.project ?? "—"}</div></td>
                       <td><span className={`badge ${running ? "good run" : ""}`}>{c.status}</span></td>
-                      <td className="num">{running ? <div className="cell-bar"><Meter thin total={maxMem} parts={[[c.anon, "m1"], [c.file, "m3"]]} />{bytes(c.anon)}</div> : "—"}</td>
+                      <td className="num">{running ? <div className="cell-bar"><Meter thin total={maxMem} parts={[[c.anon, "m1"], [c.file, "m3"]]} /><span>{bytes(c.anon)}</span></div> : "—"}</td>
                       <td className="num muted">{running ? bytes(c.file) : "—"}</td>
                       <td className="num muted">{bytes(sizeRw(c.id))}</td>
                       <td className="acts">
@@ -74,7 +74,7 @@ function EngineView({ e }: { e: Engine }) {
                           </button>
                         ) : (
                           <>
-                            <button className="btn sm" disabled={busy === `container${c.id}start`} onClick={() => run(`s${c.id}`, () => call("docker_action", { engine: e.id, kind: "container", id: c.id, op: "start" }))}>
+                            <button className="btn sm" disabled={busy === `container${c.id}start`} onClick={() => run(`s${c.id}`, () => call("docker_action", { engine: e.id, kind: "container", id: c.id, op: c.state === "paused" ? "unpause" : "start" }))}>
                               <Play size={12} />{t("Démarrer")}
                             </button>
                             <button className="btn sm danger icon" title={t("Supprimer")} onClick={() => act("container", c.id, "remove", c.name)}><Trash2 size={14} /></button>

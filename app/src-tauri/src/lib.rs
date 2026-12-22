@@ -1,15 +1,22 @@
 pub mod agent;
+pub mod apps;
 pub mod applog;
 pub mod ai;
 pub mod candidates;
 pub mod collector;
 pub mod commands;
+pub mod cpu;
 pub mod docker;
 pub mod elevated;
+pub mod gpu;
 pub mod history;
 pub mod mcp;
+pub mod notify;
 pub mod icons;
+pub mod priority;
+pub mod profiles;
 pub mod programs;
+pub mod rules;
 pub mod scan;
 pub mod settings;
 pub mod tools;
@@ -19,13 +26,12 @@ pub mod wsl;
 
 use collector::State;
 use std::sync::atomic::Ordering;
-use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
 /// The window (and its WebView, ~250 MB) only exists while it is open: closing it to the tray
 /// destroys it and leaves the ~15 MB backend collecting. Showing it builds it again.
-fn show(app: &AppHandle) {
+pub(crate) fn show(app: &AppHandle) {
     let w = match app.get_webview_window("main") {
         Some(w) => Some(w),
         None => app.config().app.windows.first().and_then(|c| tauri::WebviewWindowBuilder::from_config(app, c).ok()?.build().ok()),
@@ -48,7 +54,7 @@ pub fn run() {
     }
     builder
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--minimized"])))
-        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             // DEVRES_DATA_DIR: isolated data (tests, screenshots) without touching the real profile
@@ -58,9 +64,10 @@ pub fn run() {
             };
             let first_run = !settings::path(&dir).exists();
             applog::init(&dir);
-            applog::write("INFO", "app", &format!("DevRes {} started", env!("CARGO_PKG_VERSION")));
+            applog::write("INFO", "app", &format!("Atlas {} started", env!("CARGO_PKG_VERSION")));
             let st = State::new(dir);
             let s = st.settings.read().unwrap().clone();
+            notify::init(&st);
             app.manage(st);
 
             if first_run && s.autostart {
@@ -68,17 +75,18 @@ pub fn run() {
                 let _ = app.autolaunch().enable();
             }
 
-            let open = MenuItem::with_id(app, "open", "Ouvrir DevRes", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "Quitter", true, None::<&str>)?;
             TrayIconBuilder::with_id("main")
                 .icon(app.default_window_icon().unwrap().clone())
-                .tooltip("DevRes")
-                .menu(&Menu::with_items(app, &[&open, &quit])?)
+                .tooltip("Atlas")
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, e| match e.id.as_ref() {
                     "open" => show(app),
                     "quit" => app.exit(0),
-                    _ => {}
+                    id => {
+                        if let Some(p) = id.strip_prefix("profile:") {
+                            profiles::trigger(app, p.into());
+                        }
+                    }
                 })
                 .on_tray_icon_event(|tray, e| {
                     if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
@@ -86,6 +94,7 @@ pub fn run() {
                     }
                 })
                 .build(app)?;
+            profiles::refresh(app.handle());
 
             let minimized = std::env::args().any(|a| a == "--minimized") || s.start_minimized;
             if minimized {
@@ -94,6 +103,7 @@ pub fn run() {
                 show(app.handle());
             }
             collector::run(app.handle().clone());
+            priority::run(app.handle().clone());
             mcp::run(app.handle().clone());
             Ok(())
         })
@@ -114,6 +124,7 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::history,
+            commands::processes_at,
             commands::get_candidates,
             commands::log_cleanup,
             commands::cleanups,
@@ -150,6 +161,16 @@ pub fn run() {
             commands::mcp_info,
             commands::mcp_regen_token,
             commands::app_version,
+            commands::apps_list,
+            commands::cpu_history,
+            commands::gpu_history,
+            commands::mem_history,
+            commands::profiles_state,
+            commands::set_priority,
+            commands::profile_plan,
+            commands::profile_run,
+            commands::profile_pending,
+            commands::page_pending,
             commands::programs_list,
             commands::programs_measure,
             commands::program_icons,
@@ -161,8 +182,12 @@ pub fn run() {
             commands::winget_upgrade,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building DevRes")
+        .expect("error while building Atlas")
         .run(|app, e| {
+            if matches!(e, RunEvent::Exit) {
+                priority::restore(&app.state::<State>());
+                notify::clear();
+            }
             // closing the last window must not quit when collecting in the background
             if let RunEvent::ExitRequested { api, code: None, .. } = e {
                 if app.state::<State>().settings.read().unwrap().background {
