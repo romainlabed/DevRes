@@ -191,11 +191,7 @@ pub fn collect(st: &State, tick: u64) -> Value {
 
     let distros = wsl::list();
     let running: Vec<String> = distros.iter().filter(|d| d.running && d.version == 2).map(|d| d.name.clone()).collect();
-    if !st.visible.load(Ordering::Relaxed) {
-        st.pool.retain(&[]);
-    } else {
-        st.pool.retain(&running);
-    }
+    st.pool.retain(&running);
 
     let mut wsl_out = json!({ "installed": !distros.is_empty() || wsl::installed(), "distros": distros, "per_distro": [] });
     let mut sock_distros = Vec::new();
@@ -257,6 +253,10 @@ pub fn collect(st: &State, tick: u64) -> Value {
             }));
         }
         out["docker"] = json!({ "engines": list });
+    }
+    // last: reading a Docker installed inside a distro opens its agent again, and it would keep WSL from going idle
+    if !st.visible.load(Ordering::Relaxed) {
+        st.pool.retain(&[]);
     }
 
     st.rates.lock().unwrap().turn();
