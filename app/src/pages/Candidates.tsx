@@ -1,5 +1,5 @@
 import { ReactNode, useEffect, useMemo, useState } from "react";
-import { AppWindow, Box, BrushCleaning, Cpu, Copy, ChevronRight, Clock, Cog, Database, EyeOff, FolderX, HardDrive, History, Image, Layers, MemoryStick, Scissors, ShieldAlert, ShieldCheck, Sparkles, Wrench } from "lucide-react";
+import { AppWindow, Box, BrushCleaning, Cpu, Copy, ChevronRight, Clock, Cog, Database, EyeOff, FolderX, HardDrive, History, Image, Layers, MemoryStick, Scissors, ShieldAlert, ShieldCheck, Sparkles, Wrench, X, Turtle } from "lucide-react";
 import { Action, ago, bytes, call, Candidate, Cleanup, duration } from "../api";
 import { useSettings } from "../App";
 import { useT } from "../i18n";
@@ -20,6 +20,11 @@ export const KIND: Record<string, [string, ReactNode]> = {
   win_cache: ["Cache de dev Windows", <FolderX size={17} />],
   duplicate: ["Doublon", <Copy size={17} />],
   win_app: ["App Windows inactive", <AppWindow size={17} />],
+  win_close: ["Fermer l'app", <X size={17} />],
+  win_kill: ["Forcer l'arrêt", <X size={17} />],
+  priority_first: ["Passer en premier", <ShieldCheck size={17} />],
+  priority_slow: ["Ralentir si le processeur sature", <Turtle size={17} />],
+  priority_normal: ["Priorité normale", <Cpu size={17} />],
   wsl_proc: ["Processus WSL", <Cpu size={17} />],
   program: ["Programme inutilisé", <AppWindow size={17} />],
   android_sdk: ["SDK Android", <FolderX size={17} />],
@@ -296,7 +301,7 @@ export default function Candidates() {
       <div className="page-head">
         <div>
           <h1>{t("Nettoyage")}</h1>
-          <p>{t("Ce que DevRes a repéré comme prenant de la place sans servir, classé du plus sûr au plus délicat.")}</p>
+          <p>{t("Ce qu'Atlas a repéré comme prenant de la place sans servir, classé du plus sûr au plus délicat.")}</p>
         </div>
         <div className="actions">
           <Seg value={filter} onChange={setFilter} options={[["all", t("Tout")], ["ram", "RAM"], ["disk", t("Disque")]]} />

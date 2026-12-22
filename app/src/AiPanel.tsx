@@ -1,27 +1,41 @@
 import { ReactNode, useEffect, useRef, useState } from "react";
-import { ArrowUp, Bot, Cpu, Check, CheckCircle2, Copy, FolderSearch, History, Loader2, MemoryStick, RotateCcw, ScanSearch, Search, Settings2, ShieldAlert, ShieldCheck, Sparkles, Wrench, X, XCircle } from "lucide-react";
-import { ago, AiEvent, bytes, call, Cleanup, ExecResult, Offer, useEvent } from "./api";
+import { ArrowRight, ArrowUp, Bot, Gauge, Undo2, Zap, Cpu, Check, Gamepad2, Pencil, CheckCircle2, Copy, FolderSearch, History, Loader2, MemoryStick, RotateCcw, ScanSearch, Search, Settings2, ShieldAlert, ShieldCheck, Sparkles, Wrench, X, XCircle } from "lucide-react";
+import { ago, AiEvent, bytes, call, Cleanup, ExecResult, Offer, percent, useEvent } from "./api";
 import { useNav, useSettings } from "./App";
+import { openDraft } from "./pages/Profiles";
+import { askProfile, WHY } from "./ProfileSwitch";
+import { RuleText } from "./pages/Rules";
 import { useT } from "./i18n";
 import { KIND } from "./pages/Candidates";
 import { BusyIcon, Seg, useUi } from "./ui";
 
 type Msg = { role: "user"; text: string } | { role: "ai"; events: AiEvent[] } | { role: "error"; text: string };
-type Status = { state: "running" | "done" | "failed" | "declined"; freed?: number; error?: string };
+type Status = { state: "running" | "done" | "failed" | "declined"; freed?: number; error?: string; undo?: ExecResult["undo"] };
 
 const TOOL: Record<string, [string, ReactNode]> = {
   overview: ["Vue d'ensemble consultée", <Search size={12} />],
   list_cleanups: ["Suggestions de nettoyage lues", <ScanSearch size={12} />],
   list_processes: ["Programmes en cours examinés", <Cpu size={12} />],
+  history: ["Historique consulté", <History size={12} />],
   find_dev_caches: ["Caches de dev analysés", <FolderSearch size={12} />],
   find_duplicates: ["Doublons recherchés", <Copy size={12} />],
   propose_plan: ["Plan préparé", <Sparkles size={12} />],
+  propose_profile: ["Profil préparé", <Gamepad2 size={12} />],
+  propose_switch: ["Changement de profil préparé", <Gamepad2 size={12} />],
+  propose_rule: ["Tâche automatique préparée", <Zap size={12} />],
 };
 
+/** One click: label, what is sent, icon. */
+const QUICK: [string, string, ReactNode][] = [
+  ["Libérer la RAM", "Libère de la RAM sans rien casser", <MemoryStick size={16} />],
+  ["Soulager le processeur", "Soulage le processeur : ralentis ce qui le charge sans fermer mes apps", <Cpu size={16} />],
+  ["Session de jeu", "Prépare le PC pour une session de jeu", <Gamepad2 size={16} />],
+  ["Pourquoi ça rame ?", "Pourquoi mon PC rame ? Regarde maintenant et la dernière heure", <Gauge size={16} />],
+];
 const PROMPTS: [string, ReactNode][] = [
   ["Fais une analyse complète et propose un plan", <Sparkles size={14} />],
-  ["Libère de la RAM sans rien casser", <MemoryStick size={14} />],
   ["Quels caches de dev ne servent plus ?", <FolderSearch size={14} />],
+  ["Vide le cache WSL tout seul quand la RAM est pleine", <Zap size={14} />],
   ["Cherche les doublons dans mon dossier utilisateur", <Copy size={14} />],
 ];
 
@@ -30,6 +44,13 @@ const LEVEL: Record<Offer["level"], [string, string, ReactNode]> = {
   risky: ["warn", "À vérifier", <Wrench size={11} />],
   sensitive: ["bad", "Sensible", <ShieldAlert size={11} />],
 };
+
+const EVT = "devres-ask-ai";
+/** Opens the panel and sends this question. */
+export function AskAi({ q, small }: { q: string; small?: boolean }) {
+  const t = useT();
+  return <button className={`btn ${small ? "sm" : ""} ask-ai`} onClick={() => dispatchEvent(new CustomEvent(EVT, { detail: q }))}><Sparkles size={14} />{t("Demander à l'IA")}</button>;
+}
 
 /** The little Markdown models write anyway: **bold**, `code`, "- " lists, "#" headings. */
 function Md({ text }: { text: string }) {
@@ -63,7 +84,7 @@ function PlanCard({ plan, onSettled }: { plan: Extract<AiEvent, { type: "plan" }
 
   const apply = (res: ExecResult[]) => setStatus((s) => {
     const n = { ...s };
-    for (const r of res) n[r.id] = r.ok ? { state: "done", freed: r.measured ?? r.estimated ?? 0 } : { state: "failed", error: r.error };
+    for (const r of res) n[r.id] = r.ok ? { state: "done", freed: r.measured ?? r.estimated ?? 0, undo: r.undo } : { state: "failed", error: r.error };
     return n;
   });
   const exec = async (ids: string[], approved: boolean, declined: string[] = []) => {
@@ -88,9 +109,9 @@ function PlanCard({ plan, onSettled }: { plan: Extract<AiEvent, { type: "plan" }
   const run = async () => {
     const sensitive = chosen.filter((o) => o.level === "sensitive");
     if (sensitive.length && !(await confirm({
-      title: t("Lancer {n} actions sensibles ?", { n: sensitive.length }), danger: true, confirm: t("Lancer"),
-      body: t("Ces actions suppriment des données (volumes Docker, copies de fichiers) ou arrêtent WSL."),
-      steps: sensitive.map((o) => `${o.label} — ${bytes(o.gain)}`),
+      title: sensitive.length > 1 ? t("Lancer {n} actions sensibles ?", { n: sensitive.length }) : t("Lancer cette action sensible ?"), danger: true, confirm: t("Lancer"),
+      body: t("Ces actions suppriment des données, coupent une app sans enregistrer ou arrêtent WSL."),
+      steps: sensitive.map((o) => `${t(KIND[o.kind]?.[0] ?? o.kind)} : ${o.label} — ${bytes(o.gain)}`),
     }))) return;
     await exec(chosen.map((o) => o.id), true, waiting.filter((o) => !sel.has(o.id)).map((o) => o.id));
     setSettled(true);
@@ -102,6 +123,11 @@ function PlanCard({ plan, onSettled }: { plan: Extract<AiEvent, { type: "plan" }
     setSettled(true);
     onSettled();
   };
+  const undo = async (o: Offer, to: string) => {
+    try { await call("set_priority", { name: (o.action as { name: string }).name, to }); setStatus((s) => ({ ...s, [o.id]: { state: "declined" } })); }
+    catch (e) { toast(false, `${t("Erreur")} : ${String(e)}`); }
+  };
+  const total = plan.items.reduce((a, o) => a + o.gain, 0);
   const toggle = (id: string, v: boolean) => setSel((s) => { const n = new Set(s); if (v) n.add(id); else n.delete(id); return n; });
 
   return (
@@ -110,7 +136,7 @@ function PlanCard({ plan, onSettled }: { plan: Extract<AiEvent, { type: "plan" }
         <div className="icon-chip"><Sparkles size={15} /></div>
         <div className="grow">
           <b>{t("Plan proposé")}</b>
-          <span>{plan.items.length ? t("{n} actions · jusqu'à {g}", { n: plan.items.length, g: bytes(plan.items.reduce((a, o) => a + o.gain, 0)) }) : t("Aucune action applicable")}</span>
+          <span>{plan.items.length ? (total ? t("{n} actions · jusqu'à {g}", { n: plan.items.length, g: bytes(total) }) : t("{n} actions", { n: plan.items.length })) : t("Aucune action applicable")}</span>
         </div>
       </div>
       {plan.summary && <p className="ai-plan-sum">{plan.summary}</p>}
@@ -132,16 +158,17 @@ function PlanCard({ plan, onSettled }: { plan: Extract<AiEvent, { type: "plan" }
               <span className="grow" style={{ minWidth: 0 }}>
                 <span className="ai-item-top">
                   <span className="ellipsis name" title={o.label}>{o.label}</span>
-                  <span className="ai-gain">{bytes(st?.state === "done" ? st.freed : o.gain)}</span>
+                  <span className="ai-gain">{o.action.type !== "priority" ? bytes(st?.state === "done" ? st.freed : o.gain) : o.cpu ? `${percent(o.cpu)} CPU` : ""}</span>
                 </span>
                 <span className="ai-item-sub">
                   <span className={`badge ${cls}`}>{icon}{t(label)}</span>
                   <span className="ellipsis">{t(KIND[o.kind]?.[0] ?? o.kind)}{o.resource === "ram" ? " · RAM" : ""}</span>
+                  {st?.undo && <button type="button" className="btn ghost sm ai-undo" onClick={(e) => { e.preventDefault(); undo(o, st.undo!); }}><Undo2 size={13} />{t("Annuler")}</button>}
                   {!o.confirm && !st && <span className="badge acc">{t("auto")}</span>}
                 </span>
                 {o.reason && <span className="ai-reason">{o.reason}</span>}
-                {st?.state === "failed" && <span className="ai-reason err">{st.error}</span>}
-                {st?.state === "declined" && <span className="ai-reason">{t("Refusé")}</span>}
+                {st?.state === "failed" && <span className="ai-reason err">{st.error && WHY[st.error] ? t(WHY[st.error]) : st.error}</span>}
+                {st?.state === "declined" && <span className="ai-reason">{o.confirm ? t("Refusé") : t("Annulé")}</span>}
               </span>
             </label>
           );
@@ -152,7 +179,7 @@ function PlanCard({ plan, onSettled }: { plan: Extract<AiEvent, { type: "plan" }
           <button className="btn ghost sm" onClick={decline}>{t("Tout refuser")}</button>
           <span className="grow" />
           <button className={`btn sm ${chosen.some((o) => o.level === "sensitive") ? "danger solid" : "primary"}`} disabled={!chosen.length} onClick={run}>
-            <Check size={14} />{chosen.length ? t("Lancer {n} · {g}", { n: chosen.length, g: bytes(gain) }) : t("Rien de sélectionné")}
+            <Check size={14} />{chosen.length ? (gain ? t("Lancer {n} · {g}", { n: chosen.length, g: bytes(gain) }) : t("Lancer {n}", { n: chosen.length })) : t("Rien de sélectionné")}
           </button>
         </div>
       ) : freed > 0 ? (
@@ -182,12 +209,12 @@ function Journal() {
         <div className="list">
           {log.slice(0, 60).map((c, i) => (
             <div className="li" key={i} style={{ padding: "9px 2px", gap: 10 }}>
-              <span className={`ai-src ${c.source}`}>{c.source === "mcp" ? "MCP" : c.source === "ai" ? t("IA") : "App"}</span>
+              <span className={`ai-src ${c.source}`}>{c.source === "mcp" ? "MCP" : c.source === "ai" ? t("IA") : c.source === "auto" ? "Auto" : "App"}</span>
               <span className="grow" style={{ minWidth: 0 }}>
                 <span className="ellipsis name" title={c.label} style={{ display: "block" }}>{c.label}</span>
                 <span className="muted" style={{ fontSize: 11.5 }}>{t(KIND[c.kind]?.[0] ?? c.kind)} · {t("il y a {t}", { t: ago(c.ts) })}</span>
               </span>
-              <span className="num">{bytes(c.gain)}</span>
+              {c.gain > 0 && <span className="num">{bytes(c.gain)}</span>}
             </div>
           ))}
         </div>
@@ -196,11 +223,27 @@ function Journal() {
   );
 }
 
+/** An automatic task drafted by the assistant: kept only if the user saves it. */
+function RuleCard({ ev, save, show }: { ev: Extract<AiEvent, { type: "rule" }>; save: () => Promise<void>; show: () => void }) {
+  const t = useT();
+  const [saved, setSaved] = useState(false);
+  return (
+    <div className="ai-plan">
+      <div className="ai-plan-head"><div className="icon-chip"><Zap size={15} /></div><div className="grow"><b>{t("Tâche automatique proposée")}</b><span>{saved ? t("Active dès maintenant.") : t("Rien n'est enregistré ni lancé.")}</span></div></div>
+      <p className="ai-plan-sum"><b><RuleText rule={ev.rule} /></b></p>
+      {ev.summary && <p className="ai-plan-sum">{ev.summary}</p>}
+      <div className="ai-plan-foot"><span className="grow" />{saved
+        ? <button className="btn sm" onClick={show}>{t("Voir mes tâches")}<ArrowRight size={14} /></button>
+        : <button className="btn sm primary" onClick={() => save().then(() => setSaved(true))}><Check size={14} />{t("Activer")}</button>}</div>
+    </div>
+  );
+}
+
 /** Floating AI button (bottom right) and its side panel: chat, plan to approve, journal. */
 export default function AiPanel() {
   const t = useT();
   const nav = useNav();
-  const { settings } = useSettings();
+  const { settings, update } = useSettings();
   const ai = settings.ai;
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<"chat" | "journal">("chat");
@@ -239,6 +282,17 @@ export default function AiPanel() {
       setBusy(false);
     }
   };
+  // "Ask the AI" on a page: sent at once, or left in the field when it cannot be
+  useEffect(() => {
+    const ask = (e: Event) => {
+      const q = (e as CustomEvent<string>).detail;
+      setOpen(true);
+      setTab("chat");
+      if (ready && !busy) send(q); else setText(q);
+    };
+    addEventListener(EVT, ask);
+    return () => removeEventListener(EVT, ask);
+  });
   const reset = () => { call("ai_reset"); setMsgs([]); };
   const autonomy = { ask: t("Tout demander"), safe: t("Sûr en auto"), all: t("Tout en auto") }[ai.autonomy];
   const goSettings = () => { location.hash = "ai"; nav("settings"); setOpen(false); };
@@ -279,8 +333,11 @@ export default function AiPanel() {
               {msgs.length === 0 && (
                 <div className="ai-welcome">
                   <div className="ai-orb"><Sparkles size={26} /></div>
-                  <b>{t("Que voulez-vous libérer ?")}</b>
-                  <p>{t("L'IA regarde la RAM, les caches, Docker et les disques, puis vous propose un plan. Vous gardez la main selon les droits que vous lui donnez.")}</p>
+                  <b>{t("Que puis-je faire pour ce PC ?")}</b>
+                  <p>{t("L'IA regarde la RAM, le processeur, la carte graphique, Docker et les disques, puis vous propose un plan. Vous gardez la main selon les droits que vous lui donnez.")}</p>
+                  <div className="ai-quick">
+                    {QUICK.map(([label, q, icon]) => <button key={label} disabled={!ready} onClick={() => send(t(q))}>{icon}{t(label)}</button>)}
+                  </div>
                   <div className="ai-prompts">
                     {PROMPTS.map(([p, icon]) => <button key={p} className="ai-prompt" disabled={!ready} onClick={() => send(t(p))}>{icon}{t(p)}</button>)}
                   </div>
@@ -301,11 +358,26 @@ export default function AiPanel() {
                     {m.events.map((e, j) =>
                       e.type === "text" ? <div key={j} className="ai-msg md"><Md text={e.text} /></div>
                       : e.type === "plan" ? <PlanCard key={j} plan={e} onSettled={() => {}} />
+                      : e.type === "profile" ? (
+                        <div key={j} className="ai-plan">
+                          <div className="ai-plan-head"><div className="icon-chip"><Gamepad2 size={15} /></div><div className="grow"><b>{t("Profil proposé : {name}", { name: e.profile.name })}</b><span>{t("Rien n'est enregistré ni lancé.")}</span></div></div>
+                          {e.summary && <p className="ai-plan-sum">{e.summary}</p>}
+                          <div className="ai-plan-foot"><span className="grow" /><button className="btn sm primary" onClick={() => { nav("profiles"); openDraft(e.profile); setOpen(false); }}><Pencil size={14} />{t("Vérifier et enregistrer")}</button></div>
+                        </div>
+                      )
+                      : e.type === "switch" ? (
+                        <div key={j} className="ai-plan">
+                          <div className="ai-plan-head"><div className="icon-chip"><Gamepad2 size={15} /></div><div className="grow"><b>{e.name ? t("Passer au profil {name}", { name: e.name }) : t("Quitter le profil actif")}</b><span>{t("Rien ne change avant votre accord.")}</span></div></div>
+                          <div className="ai-plan-foot"><span className="grow" /><button className="btn sm primary" onClick={() => { askProfile(e.id); setOpen(false); }}>{t("Voir les étapes")}<ArrowRight size={14} /></button></div>
+                        </div>
+                      )
+                      : e.type === "rule" ? <RuleCard key={j} ev={e} save={() => update({ rules: [...settings.rules, { ...e.rule, id: crypto.randomUUID() }] })} show={() => { location.hash = "auto"; nav("settings"); setOpen(false); }} />
                       : null)}
                   </div>
                 ))}
               {busy && <div className="ai-thinking"><span /><span /><span />{t("L'IA analyse votre machine…")}</div>}
             </div>
+            {msgs.length > 0 && ready && <div className="ai-chips">{QUICK.map(([label, q, icon]) => <button key={label} className="chip" disabled={busy} onClick={() => send(t(q))}>{icon}{t(label)}</button>)}</div>}
             <form className="ai-compose" onSubmit={(e) => { e.preventDefault(); send(text); }}>
               <textarea ref={input} rows={1} value={text} placeholder={t("Demandez une analyse, un nettoyage…")} disabled={!ready}
                 onChange={(e) => { setText(e.target.value); e.target.style.height = "auto"; e.target.style.height = `${Math.min(120, e.target.scrollHeight)}px`; }}

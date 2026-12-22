@@ -189,12 +189,13 @@ export function AiProviderCard() {
 
 const AUTONOMY: Record<Autonomy, [string, string]> = {
   ask: ["Tout demander", "L'IA propose un plan ; rien ne s'exécute sans votre accord, action par action ou tout d'un coup."],
-  safe: ["Sûr en auto", "Ce qui revient tout seul (caches, images Docker inutilisées, cache de build) s'exécute dès que l'IA le propose. Le reste attend votre accord."],
+  safe: ["Sûr en auto", "Ce qui revient tout seul (caches, images Docker inutilisées, cache de build) ou s'annule en un clic (priorités du processeur) s'exécute dès que l'IA le propose. Le reste attend votre accord."],
   all: ["Tout en auto", "Tout s'exécute dès que l'IA le propose, sauf les actions sensibles qui demandent toujours (si leur interrupteur est activé)."],
 };
 
 const SENSITIVE: [Sensitive, string, string][] = [
   ["wsl_stop", "Arrêt de WSL", "Compactage d'un disque virtuel ou mode sparse : WSL s'arrête, les sessions en cours sont coupées. Jamais possible via MCP."],
+  ["force_kill", "Arrêt forcé d'une app Windows", "L'app est coupée net : le travail non enregistré est perdu. La fermeture normale, elle, laisse l'app demander d'enregistrer."],
   ["docker_volume", "Suppression de volumes Docker", "Bases de données et fichiers de vos projets : perdus définitivement."],
   ["duplicates", "Suppression de doublons", "Une copie de vos fichiers part à la Corbeille."],
 ];
@@ -251,7 +252,7 @@ export function McpCard() {
   return (
     <Card title={t("Serveur MCP")} icon={<Plug size={16} />} sub={t("Pour Claude Code et les autres agents de code")}
       right={mcp.enabled ? <span className={`badge ${status[0]} run`}>{status[1]}</span> : undefined}>
-      <Setting title={t("Activer le serveur MCP")} desc={t("HTTP local sur 127.0.0.1, protégé par un jeton. DevRes doit tourner (fenêtre ou barre des tâches).")}>
+      <Setting title={t("Activer le serveur MCP")} desc={t("HTTP local sur 127.0.0.1, protégé par un jeton. Atlas doit tourner (fenêtre ou barre des tâches).")}>
         <Switch checked={mcp.enabled} onChange={(v) => set({ enabled: v })} />
       </Setting>
       <Setting title={t("Port")}>

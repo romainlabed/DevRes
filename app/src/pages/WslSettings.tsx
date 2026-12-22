@@ -96,7 +96,7 @@ export default function WslSettings() {
         <Card title={t("Limites de la VM WSL")}>
           <Setting title={t("Mémoire max")} desc="memory"><Slider t={t} value={mem} onChange={setMem} min={1} max={totalGb} unit="Go" defVal={Math.floor(totalGb / 2)} /></Setting>
           <Setting title={t("Swap")} desc="swap"><Slider t={t} value={swap} onChange={setSwap} min={0} max={32} unit="Go" defVal={Math.round(totalGb / 4)} /></Setting>
-          <Setting title={t("Processeurs")} desc="processors"><Slider t={t} value={cpu} onChange={setCpu} min={1} max={cores} unit="" defVal={cores} /></Setting>
+          <Setting title={t("Processeurs")} desc={<>processors · {t("conseil : {n} sur {m}, pour garder de la place aux apps Windows", { n: Math.max(1, Math.round(cores * 0.8)), m: cores })}</>}><Slider t={t} value={cpu} onChange={setCpu} min={1} max={cores} unit="" defVal={cores} /></Setting>
           <Setting title={t("Délai avant arrêt de la VM inactive")} desc="vmIdleTimeout"><Slider t={t} value={idle} onChange={setIdle} min={0} max={600} unit="s" defVal={60} /></Setting>
           <Setting title={t("Récupération auto de la mémoire")} desc="autoMemoryReclaim">
             <PillMenu label="autoMemoryReclaim" value={reclaim} onChange={setReclaim} options={[
