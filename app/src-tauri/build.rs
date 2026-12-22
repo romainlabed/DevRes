@@ -1,6 +1,7 @@
 use std::process::Command;
 
 fn main() {
+    println!("cargo:rerun-if-changed=icons"); // embedded in the exe, tauri_build does not watch them
     // Build the Linux agent (cross-compiled with rust-lld, see agent/.cargo/config.toml) and embed it.
     let agent = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../agent");
     println!("cargo:rerun-if-changed={}", agent.join("src").display());
