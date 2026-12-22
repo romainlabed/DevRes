@@ -5,7 +5,7 @@
 param([Parameter(Mandatory)][string]$Version, [string]$Notes)
 $ErrorActionPreference = "Continue"
 function Exec([scriptblock]$cmd) { & $cmd; if ($LASTEXITCODE -ne 0) { throw "Failed ($LASTEXITCODE): $cmd" } }
-if (-not $Notes) { $Notes = "DevRes $Version" }
+if (-not $Notes) { $Notes = "Atlas $Version" }
 $env:Path = [Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [Environment]::GetEnvironmentVariable("Path","User")
 $root = Split-Path $PSScriptRoot -Parent
 $repo = "romainlabed/DevRes"
@@ -49,7 +49,7 @@ $latest = [ordered]@{
 
 $files = @((ConvertTo-GhPath $exe), (ConvertTo-GhPath "$exe.sig"), (ConvertTo-GhPath "$tmp\latest.json"))
 if (Test-Path $msi) { $files += (ConvertTo-GhPath $msi) }
-Exec { Invoke-Gh release create "v$Version" --repo $repo --title "DevRes $Version" --notes $Notes @files }
+Exec { Invoke-Gh release create "v$Version" --repo $repo --title "Atlas $Version" --notes $Notes @files }
 "Published: https://github.com/$repo/releases/tag/v$Version"
 
 # winget manifest from the installer just published (its hash changes on every build, so never write it by hand)

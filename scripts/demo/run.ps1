@@ -5,7 +5,7 @@ New-Item -ItemType Directory -Force $out | Out-Null
 $data = "$env:TEMP\devres-test"
 $env:DEVRES_DATA_DIR = $data
 $env:WEBVIEW2_USER_DATA_FOLDER = "$data\webview"
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9223"
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9223 --disable-features=CalculateNativeWinOcclusion"
 Get-Process devres -EA 0 | ? { $_.Path -like "$PSScriptRoot\..\..\*" -or $_.Path -like 'E:\ProjectDev\*' } | Stop-Process -Force
 $p = Start-Process "$PSScriptRoot\..\..\app\src-tauri\target\debug\devres.exe" -PassThru
 Start-Sleep 12

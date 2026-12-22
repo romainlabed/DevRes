@@ -15,6 +15,11 @@ description: Publier une version de DevRes (installeurs signés, release GitHub,
 
 ## Pièges
 
+- Lancer `release.ps1` depuis le checkout principal, sur `main` à jour. Le push en SSH et `gh` passent par WSL (`git -C /mnt/e/ProjectDev/DevRes push origin <branche>`).
+- Git Windows n'a pas d'identité : reprendre celle du dernier commit par `GIT_AUTHOR_*`/`GIT_COMMITTER_*`, transmis à `git.exe` avec `WSLENV`.
+- Le titre de la release dit « Atlas », les fichiers restent `DevRes_X.Y.Z_*` tant que `productName` ne change pas.
+- Version aussi dans `app/package-lock.json` et `app/src-tauri/Cargo.lock`. Mettre à jour le README (nouveautés, visuels : skill `readme-demo`) avant.
+
 - Ne jamais écrire le SHA256 à la main : chaque build change l'installeur. Le modèle se lit avec `-Encoding UTF8` (PowerShell 5.1 lit sinon de l'ANSI et casse les accents).
 
 - Clé de signature : `%USERPROFILE%\.tauri\devres.key` (mot de passe vide). Ne jamais la commiter ni la régénérer : la clé publique est dans `tauri.conf.json`, en changer casse la mise à jour des installations existantes.
