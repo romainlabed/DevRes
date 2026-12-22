@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
+PackageIdentifier: romainlabed.DevRes
+PackageVersion: 1.0.0
+PackageLocale: fr-FR
+Publisher: romainlabed
+PackageName: DevRes
+License: MIT
+ShortDescription: "Atlas (ex DevRes) : processeur, mémoire, carte graphique et disques pour Windows, WSL et Docker."
+Description: Voir ce qui consomme vraiment le processeur, la RAM, la carte graphique et le disque (programmes contre cache, disques virtuels WSL gonflés, images Docker inutilisées, caches de dev), récupérer la place et changer de profil (jeu, travail) en un clic.
+PackageUrl: https://github.com/romainlabed/DevRes
+Tags:
+  - wsl
+  - docker
+  - memory
+  - disk
+  - ram
+ManifestType: defaultLocale
+ManifestVersion: 1.9.0
