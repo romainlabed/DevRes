@@ -64,7 +64,7 @@ Prérequis : Windows 10 ou 11 avec WebView2, ce qui est le cas par défaut sur W
 
 ## Consommation
 
-L'app utilise environ 360 Mo fenêtre ouverte (le moteur WebView2) et **environ 25 Mo** une fois fermée dans la barre des tâches. Dans ce mode, la fenêtre est détruite et seul le backend continue de collecter.
+L'app utilise environ 250 Mo fenêtre ouverte (surtout le moteur WebView2) et **moins de 50 Mo** une fois fermée dans la barre des tâches. Dans ce mode, la fenêtre est détruite et seul le backend continue de collecter.
 
 En arrière-plan, Atlas ne garde aucun processus ouvert dans les distributions. Un appel ponctuel est fait à chaque mesure, ce qui laisse WSL s'arrêter quand il est inactif.
 
