@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use crate::collector::State;
 use crate::settings::Settings;
-use crate::{agent, ai, candidates, history, programs, scan, settings, tools, wsl};
+use crate::{agent, ai, candidates, history, profiles, programs, scan, settings, tools, wsl};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -49,7 +49,12 @@ pub fn save_settings(app: AppHandle, st: tauri::State<State>, new: Settings) -> 
     if new.autostart != al.is_enabled().unwrap_or(false) {
         let _ = if new.autostart { al.enable() } else { al.disable() };
     }
+    let menu = |s: &Settings| json!([s.profiles, s.language]);
+    let changed = menu(&st.settings.read().unwrap()) != menu(&new);
     *st.settings.write().unwrap() = new;
+    if changed {
+        profiles::refresh(&app);
+    }
     st.wake();
     Ok(())
 }
@@ -57,6 +62,32 @@ pub fn save_settings(app: AppHandle, st: tauri::State<State>, new: Settings) -> 
 #[tauri::command]
 pub fn history(st: tauri::State<State>, secs: i64, to: Option<i64>) -> R<Vec<Value>> {
     history::samples(&st.db.lock().unwrap(), secs, to).map_err(|e| e.to_string())
+}
+
+/// CPU of the machine, of each core and of each program over the `secs` before `to`, at most ~300 points.
+#[tauri::command]
+pub fn cpu_history(st: tauri::State<State>, secs: i64, to: Option<i64>) -> R<Vec<Value>> {
+    history::cpu_history(&st.db.lock().unwrap(), secs, to).map_err(|e| e.to_string())
+}
+
+/// Memory of the PC and of each program over the `secs` before `to`, at most ~300 points.
+#[tauri::command]
+pub fn mem_history(st: tauri::State<State>, secs: i64, to: Option<i64>) -> R<Vec<Value>> {
+    history::mem_history(&st.db.lock().unwrap(), secs, to).map_err(|e| e.to_string())
+}
+
+/// The graphics cards over the `secs` before `to`, at most ~300 points.
+#[tauri::command]
+pub fn gpu_history(st: tauri::State<State>, secs: i64, to: Option<i64>) -> R<Vec<Value>> {
+    history::gpu_history(&st.db.lock().unwrap(), secs, to).map_err(|e| e.to_string())
+}
+
+/// Processes recorded closest to `ts`. `span`: seconds one point of the chart covers.
+#[tauri::command]
+pub fn processes_at(st: tauri::State<State>, ts: i64, span: i64) -> R<Option<Value>> {
+    let s = st.settings.read().unwrap();
+    let tol = span.max(2 * s.proc_history_secs.max(s.interval_bg_ms / 1000) as i64);
+    history::procs_at(&st.db.lock().unwrap(), ts, tol).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -342,7 +373,17 @@ pub async fn ai_execute(app: AppHandle, ids: Vec<String>, approved: bool, declin
     })
     .await;
     let _ = h.emit("journal", ());
+    let _ = h.emit("settings-changed", ()); // priorities
     r
+}
+
+/// CPU priority of a Windows app: first | slow | normal. The Cancel button of the assistant's plan.
+#[tauri::command]
+pub fn set_priority(app: AppHandle, st: tauri::State<State>, name: String, to: String) -> R<()> {
+    tools::set_priority(&st, &name, &to)?;
+    ai::add_note(&st, format!("cancelled by the user: the CPU priority of {name} is back to {to}"));
+    let _ = app.emit("settings-changed", ());
+    Ok(())
 }
 
 #[tauri::command]
@@ -364,6 +405,51 @@ pub fn mcp_regen_token() -> String {
 #[tauri::command]
 pub fn app_version(app: AppHandle) -> String {
     app.package_info().version.to_string()
+}
+
+/// Everything the app picker offers: the Start menu and what runs now.
+#[tauri::command]
+pub async fn apps_list() -> R<Value> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let installed = crate::apps::installed();
+        json!({ "running": crate::apps::running(&installed), "installed": installed })
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+// ---------- usage profiles ----------
+
+#[tauri::command]
+pub fn profiles_state(st: tauri::State<State>) -> Value {
+    profiles::state(&st)
+}
+
+/// What switching to `id` ("" = no profile) would do now.
+#[tauri::command]
+pub async fn profile_plan(app: AppHandle, id: String) -> R<Vec<profiles::Step>> {
+    blocking(app, move |st| profiles::plan(st, &id)).await
+}
+
+/// Runs the steps the user kept in the preview.
+#[tauri::command]
+pub async fn profile_run(app: AppHandle, id: String, keys: Vec<String>) -> R<Value> {
+    let h = app.clone();
+    let r = blocking(app, move |st| profiles::run(st, &id, Some(&keys))).await;
+    profiles::refresh(&h);
+    r
+}
+
+/// Profile chosen in the tray or by shortcut, whose preview must open.
+#[tauri::command]
+pub fn profile_pending(st: tauri::State<State>) -> Option<String> {
+    st.pending_profile.lock().unwrap().take()
+}
+
+/// Page a clicked notification must open.
+#[tauri::command]
+pub fn page_pending(st: tauri::State<State>) -> Option<String> {
+    st.pending_page.lock().unwrap().take()
 }
 
 // ---------- installed programs ----------

@@ -7,7 +7,7 @@ use crate::settings::Ai;
 use crate::tools;
 use serde_json::{json, Value};
 
-const SERVICE: &str = "DevRes";
+const SERVICE: &str = "DevRes"; // Windows credential name: keep it, the saved keys are under it
 
 /// Smallest model that does this job well: reading a JSON snapshot and ranking a few recommendations.
 pub fn default_model(provider: &str) -> &'static str {
@@ -90,7 +90,24 @@ pub fn payload(st: &State, cfg: &Ai) -> Value {
             "compose_project": c["project"], "mem_gb": gb(&c["mem"]), "cache_gb": gb(&c["file"]),
         }))
     }).collect();
+    let settings = st.settings.read().unwrap().clone();
+    let active = crate::profiles::active(st).map(|p| p.id);
+    let cpu = &snap["windows"]["cpu"];
+    let io = &snap["windows"]["io"];
+    let mb = |v: &Value| v.as_f64().map(|b| (b / 1_048_576.0 * 10.0).round() / 10.0);
+    let pct = |v: &Value| v.as_f64().map(|p| (p * 10.0).round() / 10.0);
     json!({
+        "local_time": crate::history::local(&st.db.lock().unwrap(), crate::history::now()),
+        "processor": { "used_pct": pct(&cpu["total"]), "temp_c": cpu["temp"], "threads": cpu["cores"].as_array().map(Vec::len) },
+        "graphics_cards": snap["windows"]["gpus"].as_array().into_iter().flatten().map(|g| json!({
+            "name": g["name"], "used_pct": pct(&g["util"]), "video_memory_used_gb": gb(&g["used"]), "video_memory_total_gb": gb(&g["total"]), "temp_c": g["temp"],
+            "top": g["procs"].as_array().into_iter().flatten().filter(|p| p[1].as_f64().unwrap_or(0.0) >= 1.0).take(5).map(|p| json!([p[0], pct(&p[1])])).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+        "disk_and_network": { "busiest_disk_pct": pct(&io["busy"]), "read_mb_s": mb(&io["read"]), "write_mb_s": mb(&io["write"]), "download_mb_s": mb(&io["down"]), "upload_mb_s": mb(&io["up"]) },
+        "busy_in_background": snap["windows"]["hogs"].as_array().into_iter().flatten().map(|h| json!({ "name": h["name"], "cpu_pct": pct(&h["cpu"]), "minutes": h["secs"].as_i64().map(|s| s / 60) })).collect::<Vec<_>>(),
+        "cpu_priorities": { "first": settings.cpu.protect, "slow": settings.cpu.slow, "slowing_now": snap["windows"]["priority"]["slowing"] },
+        "profiles": settings.profiles.iter().map(|p| json!({ "id": p.id, "name": p.name, "active": active.as_ref() == Some(&p.id) })).collect::<Vec<_>>(),
+        "automatic_tasks": settings.rules.iter().map(|r| json!({ "enabled": r.enabled, "metric": r.metric, "above": r.above, "minutes": r.minutes, "action": r.action })).collect::<Vec<_>>(),
         "windows_ram": { "total_gb": gb(&w["total"]), "used_gb": gb(&w["used"]), "standby_gb": gb(&w["standby"]), "compressed_gb": gb(&w["compressed"]), "vmmem_wsl_gb": gb(&w["vmmem"]) },
         // every app above 100 MB: the model can tell background bloat (updaters, launchers) from what the user works with
         "windows_apps": snap["windows"]["groups"].as_array().into_iter().flatten().filter(|g| g["mem"].as_u64().unwrap_or(0) >= 100 << 20).take(40).map(|g| json!({
@@ -117,7 +134,7 @@ fn programs_for_ai(st: &State) -> Value {
     items.sort_by_key(|p| std::cmp::Reverse(p["size"].as_u64().unwrap_or(0)));
     let days = |v: &Value| v.as_i64().map(|t| (now - t) / 86400);
     json!({
-        "note": "uninstalling is only possible by the user from the DevRes Programs page; recommend, never plan it",
+        "note": "uninstalling is only possible by the user from the Atlas Programs page; recommend, never plan it",
         "items": items.iter().take(40).map(|p| json!({
             "name": p["name"], "publisher": p["publisher"], "version": p["version"], "size_gb": gb(&p["size"]),
             "installed_days_ago": days(&p["installed"]), "last_used_days_ago": days(&p["last_used"]),
@@ -155,11 +172,21 @@ pub fn add_note(st: &State, note: String) {
 pub fn tool_defs() -> Vec<(&'static str, &'static str, Value)> {
     let empty = json!({ "type": "object", "properties": {}, "additionalProperties": false });
     vec![
-        ("overview", "Current RAM (Windows, WSL VM, distros, Docker containers) and disk (volumes, WSL/Docker virtual disks) usage. Start here.", empty.clone()),
-        ("list_cleanups", "Everything DevRes found that can be freed now: WSL cache, idle services and containers, unused Docker images/volumes/build cache, bloated virtual disks, old dev caches. Each item has an id to use in propose_plan.", empty),
-        ("list_processes", "Running programs that use RAM and can be stopped: Windows apps (all processes of the app), WSL processes and running Docker containers, biggest first, with idle_days when known. System processes are never listed. Each item has an id to use in propose_plan; stopping loses unsaved work.", json!({
+        ("overview", "Current state of the PC: processor, temperatures, graphics cards, disk and network activity, RAM (Windows, WSL VM, distros, Docker containers), disks, programs busy in the background, CPU priorities, usage profiles and automatic tasks. Start here.", empty.clone()),
+        ("list_cleanups", "Everything Atlas found that can be freed now: WSL cache, idle services and containers, unused Docker images/volumes/build cache, bloated virtual disks, old dev caches. Each item has an id to use in propose_plan.", empty),
+        ("list_processes", "Running programs with the RAM, processor and graphics card they use: Windows apps, WSL processes, Docker containers. Each has the ids of what can be done to it, for propose_plan: close it, force it to stop, or change its CPU priority (first, slow, normal) without closing it. System processes are never listed.", json!({
             "type": "object", "additionalProperties": false,
-            "properties": { "min_mb": { "type": "integer", "description": "smallest memory considered, default 150" } }
+            "properties": {
+                "sort_by": { "type": "string", "enum": ["ram", "cpu", "gpu"], "description": "default ram; use cpu when the PC is slow or hot, gpu for the graphics card" },
+                "min_mb": { "type": "integer", "description": "smallest memory considered, default 150; programs using 1 % of the CPU or graphics card are always listed" }
+            }
+        })),
+        ("history", "What happened earlier, up to 7 days back: average and peak of the processor, RAM and graphics card, when the peak was, and the programs behind it. For questions such as why the PC was slow at 3 pm: work out the minutes from local_time.", json!({
+            "type": "object", "additionalProperties": false, "required": ["from_minutes_ago"],
+            "properties": {
+                "from_minutes_ago": { "type": "integer", "description": "start of the period, at most 10080" },
+                "to_minutes_ago": { "type": "integer", "description": "end of the period, default 0 (now)" }
+            }
         })),
         ("find_dev_caches", "Rescans package and build caches (node_modules, target/, .venv, npm, cargo, pip, gradle, maven, nuget…) in WSL distros and on Windows, keeping those untouched for at least min_idle_days. Slower: a few seconds to a minute.", json!({
             "type": "object", "additionalProperties": false,
@@ -173,6 +200,35 @@ pub fn tool_defs() -> Vec<(&'static str, &'static str, Value)> {
             "properties": {
                 "folder": { "type": "string", "description": "absolute Windows path, default the user profile" },
                 "min_mb": { "type": "integer", "description": "smallest file size considered, default 10" }
+            }
+        })),
+        ("propose_profile", "Drafts a usage profile (gaming, work, chill…): what to close, stop or prioritize when the user switches to it. Opens as a draft the user edits and saves; nothing runs. Call list_processes first and use only names of Windows apps that run now. It cannot hold programs to launch or commands: the user adds those.", json!({
+            "type": "object", "additionalProperties": false, "required": ["name", "summary"],
+            "properties": {
+                "name": { "type": "string" },
+                "summary": { "type": "string", "description": "one or two sentences: what it frees and what it costs" },
+                "quit": { "type": "array", "items": { "type": "string" }, "description": "Windows apps to close gently" },
+                "docker": { "type": "string", "enum": ["keep", "stop_idle", "stop", "pause"], "description": "running containers; pause frees CPU, not RAM" },
+                "wsl": { "type": "string", "enum": ["keep", "stop_idle", "stop"], "description": "prefer stop_idle: it asks when WSL is in use" },
+                "idle_minutes": { "type": "integer", "description": "for stop_idle, default 30" },
+                "drop_caches": { "type": "boolean" },
+                "protect": { "type": "array", "items": { "type": "string" }, "description": "apps that get the CPU first (a game, a voice call)" },
+                "slow": { "type": "array", "items": { "type": "string" }, "description": "apps slowed while the CPU is saturated" }
+            }
+        })),
+        ("propose_switch", "Opens the preview of an existing usage profile (ids in overview), or of leaving the active one. The user checks the steps and starts it; nothing runs before.", json!({
+            "type": "object", "additionalProperties": false, "required": ["profile_id"],
+            "properties": { "profile_id": { "type": "string", "description": "empty string = leave the active profile" } }
+        })),
+        ("propose_rule", "Drafts an automatic task that Atlas then runs by itself, without AI: when a value stays above a limit, warn, clear the WSL cache, or suggest a profile. The user saves it or not.", json!({
+            "type": "object", "additionalProperties": false, "required": ["metric", "above", "minutes", "action", "summary"],
+            "properties": {
+                "metric": { "type": "string", "enum": ["ram", "cpu", "wsl_cache"] },
+                "above": { "type": "number", "description": "% of the PC for ram and cpu, GB for wsl_cache" },
+                "minutes": { "type": "integer", "description": "how long above before it runs, 1 to 240" },
+                "action": { "type": "string", "enum": ["notify", "drop_caches", "profile"] },
+                "profile_id": { "type": "string", "description": "for the action profile, from overview" },
+                "summary": { "type": "string", "description": "one sentence: what it is for" }
             }
         })),
         ("propose_plan", "Shows the user a plan of actions. Only ids returned by list_cleanups, list_processes, find_dev_caches or find_duplicates are accepted. Call it once per answer, at the end.", json!({
@@ -189,32 +245,51 @@ pub fn tool_defs() -> Vec<(&'static str, &'static str, Value)> {
 }
 
 fn system_prompt(lang: &str, autonomy: &str) -> String {
-    let l = if lang == "en" { "English" } else { "French" };
+    let l = if lang == "en" { "English" } else { "French, always with \"vous\"" };
     let rights = match autonomy {
-        "all" => "Every action runs as soon as you propose it, except sensitive ones (data loss, stopping WSL) which wait for the user.",
-        "safe" => "Safe actions (caches, unused images, build cache) run as soon as you propose them; the others wait for the user's approval.",
+        "all" => "Every action runs as soon as you propose it, except sensitive ones (data loss, forcing a program to stop, stopping WSL) which wait for the user.",
+        "safe" => "Safe actions (caches, unused images, build cache, CPU priorities) run as soon as you propose them; the others wait for the user's approval.",
         _ => "Nothing runs without the user's approval: each action of your plan is a proposal.",
     };
     format!(
-        "You are the DevRes assistant, on a Windows developer PC running WSL2 and Docker. You find what wastes RAM and disk and \
-         propose a plan to free it. Look before you speak: call overview and list_cleanups first, and find_dev_caches or find_duplicates when \
-         the user asks about caches, old projects or duplicate files, and list_processes when RAM is short or the user asks what runs. \
+        "You are the Atlas assistant, on a Windows developer PC running WSL2 and Docker. You find what wastes RAM, processor and disk, explain \
+         why the PC is slow, and propose a plan. Look before you speak: call overview first, then list_cleanups to free RAM or disk, list_processes \
+         (sort_by cpu, gpu or ram) when something is slow, hot or short of memory or when the user names a program, history when they ask about an earlier \
+         moment, and find_dev_caches or find_duplicates for caches, old projects or duplicate files. \
          Explain what really uses memory (programs vs reclaimable cache); point out Windows apps that look useless in the background \
          (updaters, launchers, tray helpers) and say what stopping each one costs. \
-         When you recommend actions, end with exactly one propose_plan call, biggest safe gain first, using only ids from the tools; never invent \
-         an id, a path or a command. Never propose deleting a Docker volume or a duplicate without saying what is lost. {rights} \
-         Messages starting with [DevRes] report what happened to your last plan. Be brief: short paragraphs, no tables. Write in {l}."
+         To relieve the processor, prefer CPU priorities, which close nothing, over closing programs; prefer close over force. \
+         msedgewebview2 is the web engine shared by many apps, and by the Atlas window itself: say so, and slow it only as a last resort. \
+         When you recommend actions, end with exactly one propose_plan call, best safe gain first, using only ids from the tools; never invent \
+         an id, a path or a command. To switch to a profile that exists call propose_switch; to create one (gaming, work…) call propose_profile; a profile replaces the plan, never send both; when the user \
+         wants something done automatically or regularly call propose_rule. Never propose deleting a Docker volume or a duplicate without saying what is lost. {rights} \
+         Messages starting with [Atlas] report what happened to your last plan. Be brief: short paragraphs, no tables. Write in {l}."
     )
 }
 
 /// Runs a tool for the model. Returns the result for the model and, for propose_plan, the plan for the UI.
 fn run_tool(st: &State, name: &str, input: &Value) -> (Value, Option<Value>) {
     let r = match name {
-        "overview" => Ok(tools::overview(st)),
-        "list_cleanups" => Ok(tools::list_cleanups(st)),
-        "list_processes" => Ok(tools::list_processes(st, input["min_mb"].as_u64().unwrap_or(150))),
-        "find_dev_caches" => Ok(tools::find_dev_caches(st, input["min_idle_days"].as_i64().unwrap_or(30), input["distro"].as_str())),
-        "find_duplicates" => tools::find_duplicates(st, input["folder"].as_str(), input["min_mb"].as_u64().unwrap_or(10)),
+        "propose_switch" => {
+            let id = input["profile_id"].as_str().unwrap_or("");
+            let name = st.settings.read().unwrap().profiles.iter().find(|p| p.id == id).map(|p| p.name.clone());
+            if id.is_empty() && crate::profiles::active(st).is_none() {
+                Err("no profile is active".to_string())
+            } else if !id.is_empty() && name.is_none() {
+                Err("unknown profile: see overview".to_string())
+            } else {
+                return (json!("Preview shown, waiting for the user. Do not call more tools: end with one short sentence."), Some(json!({ "type": "switch", "id": id, "name": name })));
+            }
+        }
+        "propose_rule" => match crate::rules::draft(st, input) {
+            Ok(r) => return (json!("Draft shown, waiting for the user. Do not call more tools: end with one short sentence."), Some(json!({ "type": "rule", "summary": input["summary"], "rule": r }))),
+            Err(e) => Err(e),
+        },
+        "propose_profile" => {
+            let (p, refused) = crate::profiles::draft(&st.last.read().unwrap(), input);
+            let msg = format!("Draft shown, waiting for the user. Names left out (not running, or system): {refused:?}. Do not call more tools: end with one short sentence.");
+            return (json!(msg), Some(json!({ "type": "profile", "summary": input["summary"], "profile": p })));
+        }
         "propose_plan" => {
             let cfg = st.settings.read().unwrap().ai.clone();
             let mut seen = std::collections::HashSet::new();
@@ -234,6 +309,10 @@ fn run_tool(st: &State, name: &str, input: &Value) -> (Value, Option<Value>) {
                     None => unknown += 1,
                 }
             }
+            // a small model may garble the call: an empty plan would show nothing to approve
+            if items.is_empty() {
+                return (json!({ "error": format!("nothing shown: `items` must be a separate array of {{id, reason}} with ids from the tools ({unknown} unknown ids). Call propose_plan again.") }), None);
+            }
             let auto = items.iter().filter(|o| o["confirm"] == false).count();
             let plan = json!({ "type": "plan", "summary": input["summary"], "items": items });
             let msg = format!(
@@ -244,7 +323,7 @@ fn run_tool(st: &State, name: &str, input: &Value) -> (Value, Option<Value>) {
             );
             return (json!(msg), Some(plan));
         }
-        n => Err(format!("unknown tool {n}")),
+        n => tools::read(st, n, input),
     };
     (r.unwrap_or_else(|e| json!({ "error": e })), None)
 }
@@ -256,7 +335,8 @@ fn result_text(v: &Value) -> String {
 const MAX_STEPS: usize = 12;
 
 /// One user message → assistant turn(s) with tool calls → events for the panel:
-/// {type: text, text} · {type: tool, name} · {type: plan, summary, items}.
+/// {type: text, text} · {type: tool, name} · {type: plan, summary, items} · {type: profile, summary, profile}
+/// · {type: switch, id, name} · {type: rule, summary, rule}.
 pub fn chat(st: &State, text: &str) -> Result<Value, String> {
     let s = st.settings.read().unwrap().clone();
     let cfg = &s.ai;
@@ -267,7 +347,7 @@ pub fn chat(st: &State, text: &str) -> Result<Value, String> {
         c = Chat { provider: cfg.provider.clone(), model: model.clone(), messages: vec![], note: c.note };
     }
     let user = match c.note.take() {
-        Some(n) => format!("[DevRes] {n}\n\n{text}"),
+        Some(n) => format!("[Atlas] {n}\n\n{text}"),
         None => text.to_string(),
     };
     let system = system_prompt(&s.language, &cfg.autonomy);
@@ -420,6 +500,22 @@ mod tests {
         let names: std::collections::HashSet<_> = d.iter().map(|t| t.0).collect();
         assert_eq!(names.len(), d.len());
         assert!(d.iter().all(|t| t.2["type"] == "object"));
+        // every tool that is not a proposal is a read tool both sides can run
+        let dir = std::env::temp_dir().join(format!("devres-tools-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let st = State::new(dir.clone());
+        for (n, _, _) in d.iter().filter(|t| !t.0.starts_with("propose_") && !t.0.starts_with("find_")) {
+            assert!(tools::read(&st, n, &json!({})).is_ok(), "{n}");
+        }
+        assert!(run_tool(&st, "propose_plan", &json!({ "summary": "x</summary>[{\"id\":\"slow:a\"}]" })).1.is_none()); // garbled by the model: asked again
+        assert!(run_tool(&st, "propose_switch", &json!({ "profile_id": "nope" })).1.is_none());
+        assert!(run_tool(&st, "propose_rule", &json!({ "metric": "ram", "above": 80, "minutes": 5, "action": "format_disk" })).1.is_none());
+        let (_, e) = run_tool(&st, "propose_rule", &json!({ "metric": "ram", "above": 300, "minutes": 0, "action": "drop_caches" }));
+        let rule = e.unwrap()["rule"].clone();
+        assert_eq!((&rule["above"], &rule["minutes"]), (&json!(99.0), &json!(1)));
+        assert!(st.settings.read().unwrap().rules.is_empty()); // a draft saves nothing
+        drop(st);
+        std::fs::remove_dir_all(dir).ok();
         assert_eq!(human_bytes(3 << 29), "1.5 GB");
         assert_eq!(human_bytes(350 << 20), "350 MB");
     }

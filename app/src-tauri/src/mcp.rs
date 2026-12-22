@@ -201,10 +201,10 @@ fn handle(app: &AppHandle, mut s: TcpStream, port: u16) {
             let r = ok(json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "devres", "title": "DevRes", "version": app.package_info().version.to_string() },
-                "instructions": "DevRes sees RAM and disk usage of this Windows PC, its WSL distros and Docker. Call list_cleanups for a quick check \
+                "serverInfo": { "name": "devres", "title": "Atlas", "version": app.package_info().version.to_string() },
+                "instructions": "Atlas sees the RAM, processor, graphics card and disk usage of this Windows PC, its WSL distros and Docker, now and over the last 7 days. Call list_cleanups for a quick check \
                     of what can be freed (old dev caches, unused Docker images, WSL cache), then execute_actions with the ids worth running. \
-                    Sensitive actions ask the user for confirmation; stopping WSL is only possible from the DevRes window.",
+                    Sensitive actions ask the user for confirmation; stopping WSL is only possible from the Atlas window.",
             }));
             respond(&mut s, "200 OK", &[("Mcp-Session-Id", sid)], Some(&r));
         }
@@ -231,14 +231,14 @@ fn handle(app: &AppHandle, mut s: TcpStream, port: u16) {
 fn tool_list(actions: bool) -> Vec<Value> {
     let mut out: Vec<Value> = ai::tool_defs()
         .into_iter()
-        .filter(|(n, _, _)| *n != "propose_plan")
+        .filter(|(n, _, _)| !n.starts_with("propose_"))
         .map(|(n, d, sc)| json!({ "name": n, "description": d, "inputSchema": sc, "annotations": { "readOnlyHint": true } }))
         .collect();
     if actions {
         out.push(json!({
             "name": "execute_actions",
-            "description": "Runs DevRes suggestions by id (ids from list_cleanups, list_processes, find_dev_caches or find_duplicates). Caches and unused \
-                Docker images are freed right away; deleting a Docker volume or a duplicate file asks the user first; stopping or compacting \
+            "description": "Runs Atlas suggestions by id (ids from list_cleanups, list_processes, find_dev_caches or find_duplicates). Caches and unused \
+                Docker images are freed right away; CPU priorities (first, slow, normal) are applied right away and are reversible; deleting a Docker volume or a duplicate file, or closing a program, asks the user first; stopping or compacting \
                 WSL is refused here. Returns what was freed.",
             "inputSchema": { "type": "object", "required": ["ids"], "additionalProperties": false,
                 "properties": { "ids": { "type": "array", "items": { "type": "string" } } } },
@@ -253,15 +253,7 @@ fn text_result(v: &Value, error: bool) -> Value {
 }
 
 fn call_read_tool(st: &State, name: &str, a: &Value) -> Value {
-    let r = match name {
-        "overview" => Ok(tools::overview(st)),
-        "list_cleanups" => Ok(tools::list_cleanups(st)),
-        "list_processes" => Ok(tools::list_processes(st, a["min_mb"].as_u64().unwrap_or(150))),
-        "find_dev_caches" => Ok(tools::find_dev_caches(st, a["min_idle_days"].as_i64().unwrap_or(30), a["distro"].as_str())),
-        "find_duplicates" => tools::find_duplicates(st, a["folder"].as_str(), a["min_mb"].as_u64().unwrap_or(10)),
-        n => Err(format!("unknown tool {n}")),
-    };
-    match r {
+    match tools::read(st, name, a) {
         Ok(v) => text_result(&v, false),
         Err(e) => text_result(&json!(e), true),
     }
@@ -281,7 +273,7 @@ fn execute(app: &AppHandle, mut s: TcpStream, id: Value, args: &Value, elicit: b
     };
     let ok = |r: Value| json!({ "jsonrpc": "2.0", "id": id, "result": r });
     if !actions {
-        return respond(&mut s, "200 OK", &[], Some(&ok(text_result(&json!("actions are turned off in DevRes (Settings → MCP)"), true))));
+        return respond(&mut s, "200 OK", &[], Some(&ok(text_result(&json!("actions are turned off in Atlas (Settings → MCP)"), true))));
     }
     let ids: Vec<String> = args["ids"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
     let mut results = Vec::new();
@@ -293,7 +285,7 @@ fn execute(app: &AppHandle, mut s: TcpStream, id: Value, args: &Value, elicit: b
             Some(o) => match tools::mcp_policy(&cfg, &o["action"]) {
                 tools::McpPolicy::Forbid(why) => results.push(json!({ "id": i, "label": o["label"], "ok": false, "error": why })),
                 tools::McpPolicy::Elicit if !elicit => results.push(json!({ "id": i, "label": o["label"], "ok": false,
-                    "error": "sensitive: needs the user's confirmation and this client does not support MCP elicitation; do it from the DevRes window" })),
+                    "error": "sensitive: needs the user's confirmation and this client does not support MCP elicitation; do it from the Atlas window" })),
                 tools::McpPolicy::Elicit => ask.push(o),
                 tools::McpPolicy::Allow => run.push(i),
             },
@@ -310,9 +302,9 @@ fn execute(app: &AppHandle, mut s: TcpStream, id: Value, args: &Value, elicit: b
         let req = json!({
             "jsonrpc": "2.0", "id": eid, "method": "elicitation/create",
             "params": {
-                "message": format!("DevRes: these actions delete data for good (or send files to the Recycle Bin). Run them?\n{}", list.join("\n")),
+                "message": format!("Atlas: these actions close programs, delete data for good or send files to the Recycle Bin. Run them?\n{}", list.join("\n")),
                 "requestedSchema": { "type": "object", "required": ["confirm"], "properties": {
-                    "confirm": { "type": "boolean", "title": "Run these actions", "description": "Data in them is lost", "default": false } } },
+                    "confirm": { "type": "boolean", "title": "Run these actions", "description": "Unsaved work or data in them is lost", "default": false } } },
             },
         });
         let answer = sse(&mut s, &req).ok().and_then(|_| rx.recv_timeout(Duration::from_secs(600)).ok());
@@ -331,6 +323,7 @@ fn execute(app: &AppHandle, mut s: TcpStream, id: Value, args: &Value, elicit: b
     results.extend(tools::run_offers(&st, &run, "mcp", |_| Ok(())));
     if results.iter().any(|r| r["ok"] == true) {
         let _ = app.emit("journal", ());
+        let _ = app.emit("settings-changed", ()); // priorities
     }
     let any_ok = results.iter().any(|r| r["ok"] == true);
     let body = ok(text_result(&json!({ "results": results }), !any_ok && !results.is_empty()));
@@ -360,7 +353,7 @@ mod tests {
 
     #[test]
     fn read_only_without_actions() {
-        assert!(tool_list(false).iter().all(|t| t["name"] != "execute_actions" && t["name"] != "propose_plan"));
+        assert!(tool_list(false).iter().all(|t| t["name"] != "execute_actions" && !t["name"].as_str().unwrap().starts_with("propose_")));
         assert!(tool_list(true).iter().any(|t| t["name"] == "execute_actions"));
     }
 }

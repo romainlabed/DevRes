@@ -121,7 +121,7 @@ pub fn prefetch() -> Result<serde_json::Value, String> {
 
 /// System restore point before a batch uninstall. Windows makes at most one per 24 h and skips the others silently.
 pub fn restore_point() -> Result<(), String> {
-    let ps = "-NoProfile -NonInteractive -WindowStyle Hidden -Command \"Checkpoint-Computer -Description 'DevRes uninstall' -RestorePointType APPLICATION_UNINSTALL -ErrorAction Stop\"";
+    let ps = "-NoProfile -NonInteractive -WindowStyle Hidden -Command \"Checkpoint-Computer -Description 'Atlas uninstall' -RestorePointType APPLICATION_UNINSTALL -ErrorAction Stop\"";
     match shell_exec("powershell.exe", ps, true, false)? {
         0 => Ok(()),
         c => Err(format!("Checkpoint-Computer exit {c}")),

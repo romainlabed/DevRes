@@ -49,7 +49,7 @@ Tableau de bord RAM + stockage pour Windows, WSL et Docker. Open source, distrib
 
 ## Écrans
 
-Vue d'ensemble · RAM/WSL · Docker · Stockage · Programmes · Candidats · Réglages WSL · Paramètres. L'assistant IA est un panneau latéral ouvert par un bouton flottant (bas droite), présent sur toutes les pages.
+Vue d'ensemble · RAM/WSL · Processeur · Docker · Stockage · Programmes · Candidats · Profils · Réglages WSL · Paramètres. L'assistant IA est un panneau latéral ouvert par un bouton flottant (bas droite), présent sur toutes les pages.
 
 ## Programmes installés (`programs.rs`)
 
@@ -59,6 +59,30 @@ Vue d'ensemble · RAM/WSL · Docker · Stockage · Programmes · Candidats · R�
 - Dépendances : `*.runtimeconfig.json` contre les runtimes .NET installés (même majeure, mineure ≥), dépendances des paquets Store, `ParentKeyName`, runtimes partagés connus, liens WSL/Docker/Rust MSVC.
 - Niveaux : critique (bloqué sauf réglage), risqué (case « j'ai lu les avertissements »), attention. Vérifiés à nouveau côté Rust avant de désinstaller.
 - Désinstallation : désinstalleur de l'éditeur (interactif par défaut, UAC si machine), `msiexec /x`, `RemovePackageAsync` pour le Store ; vérification que l'entrée a disparu, gain mesuré, restes proposés à la Corbeille. Jamais depuis l'IA ni le MCP.
+
+## Historique des processus et processeur
+
+- `proc_samples` : les 25 plus gros programmes (Windows, WSL, Docker) et les 10 plus actifs, toutes les 10 s (réglable de 5 à 60 s), gardés 7 jours (environ 2,4 Ko par relevé : 145 Mo au plus, 50 Mo en arrière-plan). Les petits programmes sont additionnés, avec le cache WSL et la charge de chaque cœur : la carte mémoire et les graphiques d'un instant passé sont donc complets. Fenêtre fermée, le rythme suit la collecte en arrière-plan : relever plus souvent réveillerait chaque distro. Un clic sur un graphique appelle `processes_at` (relevé le plus proche).
+- CPU (`cpu.rs`) : total et par cœur avec sysinfo ; WSL et Docker calculés entre deux relevés de leur temps cumulé ; VM WSL et processus protégés (noyau, antivirus, services, interruptions) par PDH, car Windows refuse de les ouvrir.
+- Température : zone thermique ACPI par PDH, sans droits administrateur. Les capteurs de chaque cœur demanderaient un pilote noyau : refusé. Absente sur certains PC.
+- CPU des processus : temps cumulé entre deux lectures (`cpu_since`), car sysinfo annonce 0 % aux deux premières lectures d'un nouveau processus. RAM des processus protégés : plage de travail privée, par PDH.
+- Mémoire : RAM d'un programme = plage de travail privée (comme le Gestionnaire des tâches), par PDH. Le partagé compterait une fois par programme et le total dépasserait la RAM : il est montré à part, comme reste (utilisée − programmes − noyau), avec le noyau (`WinMem.kernel`). Historique par programme : `mem_history`, échantillons joints aux listes de processus.
+- Vue d'ensemble : quatre grands pourcentages sur leur graphique (processeur, mémoire, carte graphique, stockage), réseau et disques en direct (`Pdh::io`, non enregistrés), activité du PC (`activity.tsx`), programmes les plus gourmands sur les trois ressources, nettoyage. Le profil se change depuis la barre de titre (`ProfileMenu`), avec le même aperçu que la page Profils.
+- Carte graphique (`gpu.rs`, page `Gpu.tsx`) : charge, mémoire et programmes par PDH (`GPU Engine`, `GPU Process Memory`) ; charge = moteur le plus occupé, comme le Gestionnaire des tâches. Température et ventilateur par D3DKMT, watts et fréquence par NVML (NVIDIA seulement, fenêtre visible seulement, session fermée ensuite pour laisser la carte s'éteindre). Mémoire de `dwm` plafonnée : Windows y recompte les fenêtres des autres. Historique 7 jours dans `gpu_samples`. Composants communs avec la page Processeur : `usage.tsx`.
+- « Tout le reste » : bande du bas du graphique, détaillée au clic. Un programme en sort à chaque mesure où il atteint `cpu.chart_pct` (2 % par défaut), puis y retourne. Carte du processeur : `FileMap` avec `fmt`. Grille des cœurs : `coreCols` remplit toutes les lignes.
+- Page Processeur : graphique empilé des 8 programmes les plus actifs (`cpu_history`, une liste par point), mode « Direct » sur 3 min gardé côté interface (`cpuTrail`), un mini-graphique par cœur et par programme.
+- Choix d'une app (`apps.rs`, `applist.tsx`) : menu Démarrer lu par `shell:AppsFolder` (nom, logo, programme) et processus en cours. On ne tape jamais un nom de processus.
+- App signalée : sans fenêtre, ni lancée depuis une app qui en a une, au-dessus de 5 % en moyenne pendant 10 min.
+- Priorités (`priority.rs`) : voir `docs/cpu-priority.md`.
+
+## Profils (`profiles.rs`)
+
+- Un profil ferme des apps (`WM_CLOSE`, jamais de force), arrête ou met en pause des conteneurs, arrête WSL, vide le cache, règle les priorités, lance des apps et des commandes.
+- Style propre (`style`, facultatif) : couleurs et fond de l'app tant que le profil est actif ; en le quittant, l'app reprend le sien.
+- `plan` donne les étapes (`do`, `ask`, `skip`) et `run` exécute celles gardées, par clé : l'interface n'envoie jamais d'action. WSL inactif = aucun terminal, VS Code ou Claude Code ouvert, et pas d'activité depuis X min ; sinon `ask`.
+- Ce qui a été arrêté est enregistré après chaque étape (`scans`, clé `profile:state`) et proposé à la sortie.
+- Barre des tâches et raccourci global : aperçu dans la fenêtre, ou exécution directe si « Activer sans demander » (les étapes `ask` sont alors laissées telles quelles).
+- IA : `propose_profile` crée un brouillon limité aux apps en cours, sans programme à lancer ni commande. `propose_switch` ouvre seulement l'aperçu d'un profil existant. Ni l'IA ni le MCP n'activent un profil.
 
 ## Paramètres
 
@@ -73,14 +97,20 @@ Mode de collecte (fond / fenêtre ouverte), modules on/off, fréquences, mode pa
 
 Agent avec outils (`ai.rs`), Claude / OpenAI / Ollama, HTTP direct, clés dans le Gestionnaire d'identifiants Windows, masquage strict par défaut (pas de chemin Windows complet envoyé).
 
-- Registre commun (`tools.rs`) pour le panneau et le MCP. Outils de lecture : `overview`, `list_cleanups`, `find_dev_caches` (WSL + caches Windows npm/pip/yarn/go/gradle/maven/nuget/cargo, seuil d'inactivité), `find_duplicates` (taille → 64 Ko → contenu ; AppData, dossiers cachés et node_modules exclus ; la copie la plus ancienne est gardée).
+- Registre commun (`tools.rs`) pour le panneau et le MCP. Outils de lecture (`tools::read`) : `overview` (tout le PC : processeur, cartes graphiques, disques, réseau, priorités, profils, tâches), `list_cleanups`, `list_processes` (tri RAM, processeur ou carte graphique), `history` (moyenne, pic et programmes responsables, 7 jours, noms et chiffres seulement), `find_dev_caches` (WSL + caches Windows npm/pip/yarn/go/gradle/maven/nuget/cargo, seuil d'inactivité), `find_duplicates` (taille → 64 Ko → contenu ; AppData, dossiers cachés et node_modules exclus ; la copie la plus ancienne est gardée).
 - L'IA ne lance rien elle-même : `propose_plan` cite des **ids d'offres** trouvées par DevRes (jamais un chemin ni une commande). Le panneau exécute selon les droits.
-- Niveaux d'action : sûr (se recrée), à vérifier (arrêt/suppression), sensible (`wsl_stop` compactage/sparse, `docker_volume`, `duplicates`).
+- Niveaux d'action : sûr (se recrée ou s'annule : priorités du processeur), à vérifier (fermeture normale, arrêt, suppression), sensible (`force_kill` arrêt forcé d'une app Windows, `wsl_stop` compactage/sparse, `docker_volume`, `duplicates`).
 - Droits : Tout demander / Sûr en auto / Tout en auto. Chaque catégorie sensible a un interrupteur « toujours demander » (activé par défaut, avertissement de perte de données à la désactivation).
 - Fichiers Windows → Corbeille ; caches de distro → suppression (ils se reconstruisent).
-- Journal : table `cleanups` avec la source (app, ai, mcp) et le gain mesuré quand l'action le donne.
+- Journal : table `cleanups` avec la source (app, ai, mcp, auto) et le gain mesuré quand l'action le donne.
 - Consommation : table `ai_usage` (tokens entrée/sortie de chaque appel, par fournisseur et modèle, enregistrés dès l'appel payé, même si le tour échoue ensuite ; non purgée par la rétention). Coût estimé côté front avec les tarifs du catalogue de modèles ; le solde de crédits n'est pas accessible avec une clé API standard.
 - Claude : historique en ajout seul (blocs thinking renvoyés tels quels), tous les `tool_result` dans un seul message, `fallbacks: "default"` sur les modèles qui l'acceptent, gestion de `refusal`.
+
+## Tâches automatiques (`rules.rs`)
+
+- « Quand RAM / processeur / cache WSL dépasse X pendant N min » → prévenir, vider le cache WSL ou proposer un profil. Aucune par défaut, sans appel à l'IA.
+- Une tâche s'exécute une fois, puis attend le retour sous le seuil et 30 min. Un profil n'est activé sans clic que s'il est réglé sur « Activer sans demander ».
+- L'IA en prépare une avec `propose_rule` ; seul l'utilisateur l'enregistre.
 
 ## MCP
 
