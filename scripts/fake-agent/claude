@@ -1,0 +1,69 @@
+#!/usr/bin/env node
+// Stands for `claude -p` (stream-json) in tests of the assistant: no account, no tokens.
+// DEVRES_AGENT_PATH=<WSL path of this folder> before starting the debug app. What it does depends on the message:
+//   "ask" = asks to run a command, "question" = asks a question, "plan" = lists processes with Atlas's tools and runs
+//   actions on DEVRES's test program only (name containing "devres-dummy"), "slow" = works until interrupted, else = answers.
+const { spawn } = require("child_process");
+const readline = require("readline");
+const arg = (k) => process.argv[process.argv.indexOf(k) + 1];
+const say = (v) => process.stdout.write(JSON.stringify(v) + "\n");
+const session = process.argv.includes("--session-id") ? arg("--session-id") : arg("--resume");
+let n = 0, waiting = null, slow = null;
+const text = (t) => say({ type: "assistant", uuid: `u${process.pid}-${++n}`, message: { id: `m${process.pid}-${n}`, model: "fake", content: [{ type: "text", text: t }] } });
+const tool = (id, name, input) => say({ type: "assistant", uuid: `u${id}`, message: { id: `m${id}`, model: "fake", content: [{ type: "tool_use", id, name, input }] } });
+const result = (id, content, is_error = false) => say({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content, is_error }] } });
+const done = () => say({ type: "result", subtype: "success", is_error: false });
+const allow = (tool_name, input) => new Promise((r) => { waiting = r; say({ type: "control_request", request_id: `r${process.pid}-${++n}`, request: { subtype: "can_use_tool", tool_name, input } }); });
+
+/** Calls Atlas's tools the way Claude Code does: through the command of --mcp-config. */
+function atlas() {
+  const { command, args } = JSON.parse(arg("--mcp-config")).mcpServers.atlas;
+  const p = spawn(command, args, { stdio: ["pipe", "pipe", "inherit"] });
+  const calls = new Map();
+  let id = 0;
+  readline.createInterface({ input: p.stdout }).on("line", (l) => { const m = JSON.parse(l); calls.get(m.id)?.(m.result ?? m.error); });
+  const ask = (method, params) => new Promise((r) => { calls.set(++id, r); p.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n"); });
+  return { ask, call: async (name, a = {}) => { const r = await ask("tools/call", { name, arguments: a }); return r.isError ? { error: r.content[0].text } : JSON.parse(r.content[0].text); }, end: () => p.stdin.end() };
+}
+
+async function turn(q) {
+  say({ type: "system", subtype: "init", session_id: session });
+  if (q.includes("question")) {
+    const a = await allow("AskUserQuestion", { questions: [{ question: "Quel disque nettoyer ?", header: "Disque", multiSelect: false, options: [{ label: "C:", description: "Presque plein" }, { label: "E:", description: "Projets" }] }] });
+    text(`Réponse : ${JSON.stringify(a.updatedInput?.answers ?? a.behavior)}`);
+  } else if (q.includes("plan")) {
+    const m = atlas();
+    await m.ask("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake", version: "0" } });
+    tool(`p${++n}`, "mcp__atlas__list_processes", {});
+    const l = await m.call("list_processes", { min_mb: 1, sort_by: "cpu" });
+    result(`p${n}`, "ok");
+    const mine = JSON.stringify(l).match(/"(slow|close|kill|first):devres-dummy[^"]*"/g) ?? [];
+    const r = await m.call("execute_actions", { summary: "Programme de test", items: [...new Set(mine)].map((i) => ({ id: JSON.parse(i), reason: "Test" })) });
+    text(`Résultat : \`${JSON.stringify(r)}\``);
+    m.end();
+  } else if (q.includes("ask")) {
+    const input = { command: "echo devres-test > /tmp/devres-fake.txt" };
+    tool(`t${++n}`, "Bash", input);
+    const id = `t${n}`, a = await allow("Bash", input);
+    result(id, a.behavior === "allow" ? "devres-test" : "refused", a.behavior !== "allow");
+    text(`Décision : **${a.behavior}** · accès ${arg("--permission-mode")}`);
+  } else if (q.includes("slow")) {
+    tool(`s${++n}`, "Bash", { command: "sleep 600" });
+    await new Promise((r) => { slow = r; });
+    return say({ type: "result", subtype: "error_during_execution", is_error: true });
+  } else {
+    text(`Session ${process.argv.includes("--resume") ? "reprise" : "nouvelle"}, modèle ${process.argv.includes("--model") ? arg("--model") : "par défaut"}.\n\n- **RAM** : 12 Go\n- \`docker\` : arrêté\n\n\`\`\`\npowershell.exe -Command Get-Process\n\`\`\``);
+  }
+  done();
+}
+
+readline.createInterface({ input: process.stdin }).on("line", (l) => {
+  const m = JSON.parse(l);
+  if (m.type === "user") return turn(m.message.content[0].text.toLowerCase());
+  if (m.type === "control_response") return waiting?.(m.response.response);
+  const id = m.request_id, reply = (response) => say({ type: "control_response", response: { subtype: "success", request_id: id, response } });
+  if (id === "init") reply({ models: [{ value: "opus", resolvedModel: "fake-opus", displayName: "Fake Opus", supportedEffortLevels: ["low", "high"] }, { value: "haiku", resolvedModel: "fake-haiku", displayName: "Fake Haiku" }], account: { subscriptionType: "max" } });
+  if (id === "defaults") reply({ applied: { model: "fake-opus", effort: "high" } });
+  if (id === "usage") reply({ rate_limits: { five_hour: { utilization: 62, resets_at: new Date(Date.now() + 5e6).toISOString() }, seven_day: { utilization: 20, resets_at: new Date(Date.now() + 3e8).toISOString() } } });
+  if (id === "interrupt") { reply({}); slow?.(); }
+}).on("close", () => process.exit(0));
