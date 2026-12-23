@@ -20,7 +20,6 @@ pub fn open(dir: &Path) -> rusqlite::Result<Connection> {
          CREATE TABLE IF NOT EXISTS gpu_samples(ts INTEGER PRIMARY KEY, data TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS scans(target TEXT PRIMARY KEY, ts INTEGER, data TEXT);
          CREATE TABLE IF NOT EXISTS cleanups(ts INTEGER NOT NULL, kind TEXT, label TEXT, gain INTEGER);
-         CREATE TABLE IF NOT EXISTS ai_usage(ts INTEGER NOT NULL, provider TEXT, model TEXT, input INTEGER, output INTEGER);
          CREATE TABLE IF NOT EXISTS exe_seen(path TEXT PRIMARY KEY, first_seen INTEGER, last_seen INTEGER);",
     )?;
     // added with the AI agent: who ran the cleanup (app, ai, mcp); fails harmlessly once the column exists
@@ -281,20 +280,6 @@ pub fn scans_ts(c: &Connection) -> Vec<(String, i64)> {
     st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map(|r| r.flatten().collect()).unwrap_or_default()
 }
 
-/// Tokens of one AI API call (kept past the history retention: it is the spending record).
-pub fn add_ai_usage(c: &Connection, provider: &str, model: &str, input: u64, output: u64) -> rusqlite::Result<()> {
-    c.execute("INSERT INTO ai_usage(ts, provider, model, input, output) VALUES(?1, ?2, ?3, ?4, ?5)", params![now(), provider, model, input as i64, output as i64]).map(|_| ())
-}
-
-/// AI usage of the last `secs` seconds, per provider and model.
-pub fn ai_usage(c: &Connection, secs: i64) -> rusqlite::Result<Vec<Value>> {
-    let mut st = c.prepare("SELECT provider, model, COUNT(*), SUM(input), SUM(output) FROM ai_usage WHERE ts >= ?1 GROUP BY provider, model ORDER BY SUM(input) + SUM(output) DESC")?;
-    let rows = st.query_map(params![now() - secs], |r| {
-        Ok(json!({ "provider": r.get::<_, String>(0)?, "model": r.get::<_, String>(1)?, "calls": r.get::<_, i64>(2)?, "input": r.get::<_, i64>(3)?, "output": r.get::<_, i64>(4)? }))
-    })?;
-    rows.collect()
-}
-
 /// Windows executables seen running (lowercase paths): the "last use" of installed programs.
 /// Kept past the history retention, up to 400 days: a program unused for months is the point.
 pub fn touch_exes(c: &Connection, paths: &[String]) -> rusqlite::Result<()> {
@@ -469,22 +454,6 @@ mod tests {
         assert_eq!(since, Some(5));
         assert_eq!(list.len(), 2);
         assert!(list.iter().all(|(_, t)| *t > 5));
-        drop(c);
-        std::fs::remove_dir_all(dir).ok();
-    }
-
-    #[test]
-    fn ai_usage_sums_per_model_within_period() {
-        let dir = std::env::temp_dir().join(format!("devres-ai-{}", std::process::id()));
-        let c = open(&dir).unwrap();
-        add_ai_usage(&c, "claude", "h", 100, 10).unwrap();
-        add_ai_usage(&c, "claude", "h", 50, 5).unwrap();
-        add_ai_usage(&c, "openai", "g", 1, 1).unwrap();
-        c.execute("UPDATE ai_usage SET ts = ts - 100000 WHERE model = 'g'", []).unwrap();
-        let v = ai_usage(&c, 3600).unwrap();
-        assert_eq!(v.len(), 1);
-        assert_eq!((v[0]["calls"].as_i64(), v[0]["input"].as_i64(), v[0]["output"].as_i64()), (Some(2), Some(150), Some(15)));
-        assert_eq!(ai_usage(&c, 1_000_000).unwrap().len(), 2);
         drop(c);
         std::fs::remove_dir_all(dir).ok();
     }

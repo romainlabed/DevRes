@@ -33,12 +33,13 @@ pub fn level(a: &Value) -> (&'static str, Option<&'static str>) {
     }
 }
 
-/// Does this action need a yes in the assistant panel before it runs?
-pub fn needs_confirm(cfg: &Ai, a: &Value) -> bool {
-    match level(a) {
-        ("safe", _) => cfg.autonomy == "ask",
-        ("risky", _) => cfg.autonomy != "all",
-        (_, cat) => cfg.autonomy != "all" || cfg.always_confirm(cat.unwrap_or("unknown")),
+/// Does this action wait for a yes in the assistant panel?
+pub fn needs_confirm(cfg: &Ai, access: &str, a: &Value) -> bool {
+    match (access, level(a)) {
+        ("full", _) => false,
+        ("auto", ("sensitive", cat)) => cfg.always_confirm(cat.unwrap_or("unknown")),
+        ("auto", _) => false,
+        _ => true,
     }
 }
 
@@ -65,7 +66,7 @@ pub fn mcp_policy(cfg: &Ai, a: &Value) -> McpPolicy {
 
 /// Adds level/category and remembers the offer so an agent can name it by id.
 fn register(st: &State, items: Vec<Value>) -> Vec<Value> {
-    let cfg = st.settings.read().unwrap().ai.clone();
+    let (cfg, access) = (st.settings.read().unwrap().ai.clone(), crate::ai::access(st));
     let mut offers = st.offers.lock().unwrap();
     items
         .into_iter()
@@ -73,7 +74,7 @@ fn register(st: &State, items: Vec<Value>) -> Vec<Value> {
             let (lv, cat) = level(&o["action"]);
             o["level"] = json!(lv);
             o["category"] = json!(cat);
-            o["confirm"] = json!(needs_confirm(&cfg, &o["action"]));
+            o["confirm"] = json!(needs_confirm(&cfg, &access, &o["action"]));
             offers.insert(o["id"].as_str().unwrap_or("").to_string(), o.clone());
             o
         })
@@ -88,15 +89,10 @@ fn gb(b: u64) -> f64 {
     (b as f64 / GB * 100.0).round() / 100.0
 }
 
-/// What the model sees of an offer: no full Windows path in strict masking.
-fn for_model(o: &Value, strict: bool) -> Value {
-    let mut label = o["label"].as_str().unwrap_or("").to_string();
-    if strict && o["action"]["type"] == "trash" {
-        label = Path::new(&label).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(label);
-    }
+/// What the model sees of an offer.
+fn for_model(o: &Value) -> Value {
     json!({
-        "id": o["id"], "kind": o["kind"], "resource": o["resource"], "name": label,
-        "detail": if strict && o["action"]["type"] == "trash" { Value::Null } else { o["detail"].clone() },
+        "id": o["id"], "kind": o["kind"], "resource": o["resource"], "name": o["label"], "detail": o["detail"],
         "gain_gb": gb(o["gain"].as_u64().unwrap_or(0)), "idle_days": o["idle_secs"].as_i64().map(|s| s / DAY),
         "level": o["level"], "needs_confirmation": o["confirm"],
     })
@@ -105,18 +101,16 @@ fn for_model(o: &Value, strict: bool) -> Value {
 // ---------- read tools ----------
 
 pub fn overview(st: &State) -> Value {
-    let cfg = st.settings.read().unwrap().ai.clone();
-    crate::ai::payload(st, &cfg)
+    crate::ai::payload(st)
 }
 
 pub fn list_cleanups(st: &State) -> Value {
     let c = candidates::compute(st);
-    let strict = st.settings.read().unwrap().ai.masking != "args";
     // uninstalling stays in the DevRes window, with its warnings: never an AI offer
     let items = register(st, c["items"].as_array().cloned().unwrap_or_default().into_iter().filter(|o| o["action"]["type"] != "uninstall").collect());
     json!({
         "observed_days": c["observed_secs"].as_i64().unwrap_or(0) / DAY,
-        "items": items.iter().take(60).map(|o| for_model(o, strict)).collect::<Vec<_>>(),
+        "items": items.iter().take(60).map(for_model).collect::<Vec<_>>(),
     })
 }
 
@@ -195,9 +189,8 @@ pub fn find_dev_caches(st: &State, min_idle_days: i64, distro: Option<&str>) -> 
         }
     }
     items.sort_by_key(|c| std::cmp::Reverse(c["gain"].as_u64().unwrap_or(0)));
-    let strict = st.settings.read().unwrap().ai.masking != "args";
     let items = register(st, items);
-    json!({ "min_idle_days": min_idle_days, "distros": distros, "errors": errors, "items": items.iter().map(|o| for_model(o, strict)).collect::<Vec<_>>() })
+    json!({ "min_idle_days": min_idle_days, "distros": distros, "errors": errors, "items": items.iter().map(for_model).collect::<Vec<_>>() })
 }
 
 /// Where a Windows app is in the CPU priority lists: first | slow | normal.
@@ -440,14 +433,13 @@ pub fn find_duplicates(st: &State, root: Option<&str>, min_mb: u64) -> R<Value> 
             items.push(it);
         }
     }
-    let strict = st.settings.read().unwrap().ai.masking != "args";
     let items = register(st, items);
     let wasted: u64 = items.iter().map(|o| o["gain"].as_u64().unwrap_or(0)).sum();
     Ok(json!({
-        "root": if strict { Value::Null } else { json!(root) },
+        "root": root,
         "groups": groups.len(), "wasted_gb": gb(wasted),
         "note": "each item is an extra copy; the oldest copy of each group is kept and never offered",
-        "items": items.iter().map(|o| for_model(o, strict)).collect::<Vec<_>>(),
+        "items": items.iter().map(for_model).collect::<Vec<_>>(),
     }))
 }
 
@@ -588,36 +580,29 @@ pub fn run_offers(st: &State, ids: &[String], source: &str, allow: impl Fn(&Valu
 mod tests {
     use super::*;
 
-    fn cfg(autonomy: &str) -> Ai {
-        Ai { autonomy: autonomy.into(), ..Ai::default() }
-    }
-
     #[test]
-    fn policy_follows_autonomy_and_sensitive_switches() {
+    fn policy_follows_access_and_sensitive_switches() {
+        let mut c = Ai::default();
         let cache = json!({ "type": "clean" });
         let stop = json!({ "type": "docker", "kind": "container", "op": "stop" });
         let volume = json!({ "type": "docker", "kind": "volume", "op": "remove" });
-        assert!(needs_confirm(&cfg("ask"), &cache));
-        assert!(!needs_confirm(&cfg("safe"), &cache));
-        assert!(needs_confirm(&cfg("safe"), &stop));
-        assert!(!needs_confirm(&cfg("all"), &stop));
-        assert!(needs_confirm(&cfg("all"), &volume));
-        let mut c = cfg("all");
-        c.confirm.insert("docker_volume".into(), false);
-        assert!(!needs_confirm(&c, &volume));
-        assert!(matches!(mcp_policy(&c, &json!({ "type": "compact" })), McpPolicy::Forbid(_)));
-        assert!(matches!(mcp_policy(&cfg("ask"), &volume), McpPolicy::Elicit));
-        assert!(matches!(mcp_policy(&cfg("ask"), &stop), McpPolicy::Allow));
         let close = json!({ "type": "win_close", "name": "chrome" });
-        assert!(needs_confirm(&cfg("safe"), &close));
-        assert!(!needs_confirm(&cfg("all"), &close));
-        let kill = json!({ "type": "win_kill", "name": "chrome" });
-        assert!(needs_confirm(&cfg("all"), &kill)); // unsaved work is lost: always asks
-        assert!([close, kill].iter().all(|a| matches!(mcp_policy(&cfg("all"), a), McpPolicy::Elicit)));
+        let kill = json!({ "type": "win_kill", "name": "chrome" }); // unsaved work is lost
         let slow = json!({ "type": "priority", "name": "chrome", "to": "slow" });
-        assert!(needs_confirm(&cfg("ask"), &slow));
-        assert!(!needs_confirm(&cfg("safe"), &slow)); // reversible
-        assert!(matches!(mcp_policy(&cfg("ask"), &slow), McpPolicy::Allow));
+        for a in [&cache, &stop, &volume, &close, &kill, &slow] {
+            assert!(needs_confirm(&c, "ask", a) && needs_confirm(&c, "", a) && !needs_confirm(&c, "full", a));
+        }
+        for a in [&cache, &stop, &close, &slow] {
+            assert!(!needs_confirm(&c, "auto", a));
+        }
+        assert!(needs_confirm(&c, "auto", &volume) && needs_confirm(&c, "auto", &kill) && needs_confirm(&c, "auto", &json!({ "type": "new" })));
+        assert!(matches!(mcp_policy(&c, &volume), McpPolicy::Elicit));
+        assert!(matches!(mcp_policy(&c, &stop), McpPolicy::Allow));
+        assert!(matches!(mcp_policy(&c, &slow), McpPolicy::Allow));
+        assert!([close, kill].iter().all(|a| matches!(mcp_policy(&c, a), McpPolicy::Elicit)));
+        c.confirm.insert("docker_volume".into(), false);
+        assert!(!needs_confirm(&c, "auto", &volume));
+        assert!(matches!(mcp_policy(&c, &json!({ "type": "compact" })), McpPolicy::Forbid(_)));
     }
 
     #[test]

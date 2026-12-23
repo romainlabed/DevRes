@@ -15,6 +15,11 @@
 
 > Atlas s'appelait DevRes jusqu'à la version 0.6. Le dépôt, l'installeur et l'entrée du menu Démarrer gardent ce nom pour l'instant : la mise à jour se fait toute seule, avec vos réglages et votre historique.
 
+## Nouveautés de la version 1.1
+
+- **L'assistant est votre agent de code** : Claude Code, Codex ou Antigravity, installé dans WSL, avec votre abonnement et sans clé d'API. L'agent, le modèle et l'effort se choisissent dans le panneau.
+- **Trois accès** : Demander, Automatique ou Accès total. L'agent utilise les outils d'Atlas et ses propres commandes, Windows compris.
+
 ## Nouveautés de la version 1.0
 
 | | |
@@ -50,7 +55,7 @@ Aussi dans cette version :
   - tuer un processus ;
   - mode sparse, `fstrim`, compactage diskpart (avec UAC) ;
   - Corbeille côté Windows.
-- **Assistant IA** (facultatif) : un bouton en bas à droite ouvre un panneau. L'IA (Claude, OpenAI ou Ollama en local) analyse la RAM, le processeur, la carte graphique, les caches de dev inutilisés, Docker et les doublons, sur le moment ou sur 7 jours, puis propose un plan que vous acceptez en tout ou en partie. Trois niveaux de droits (tout demander, sûr en auto, tout en auto) ; les actions sensibles (volumes Docker, doublons, arrêt de WSL, arrêt forcé d'une app) demandent toujours, sauf si vous le désactivez. Données masquées et visibles avant l'envoi.
+- **Assistant IA** (facultatif) : un bouton en bas à droite ouvre un panneau où vous parlez à un agent de code installé dans WSL (Claude Code, Codex ou Antigravity), avec votre propre abonnement et sans clé d'API. L'agent, le modèle et l'effort se choisissent dans le panneau ; la liste des modèles vient de l'agent lui-même. Il utilise les outils d'Atlas et ses propres commandes, Windows compris. Trois accès, à régler dans les Paramètres et à changer pendant une conversation : Demander, Automatique (par défaut) et Accès total. En Automatique, les actions sensibles d'Atlas (volumes Docker, doublons, arrêt de WSL, arrêt forcé d'une app) demandent toujours, sauf si vous le désactivez. Ce réglage ne couvre pas les commandes que l'agent lance lui-même, et ce qu'il lit sur le PC part chez son fournisseur.
 - **Serveur MCP** (facultatif) : branchez Atlas à Claude Code ou à un autre agent de code (`Paramètres → Intégration`, commande `claude mcp add` à copier) pour une analyse rapide ou vider les caches inutilisés depuis une session de code.
 - **Interface** : thème clair, sombre ou système ; 18 styles de couleurs ou le vôtre ; français et anglais ; icône dans la barre des tâches, notifications Windows, démarrage avec Windows. Tout est configurable.
 
@@ -83,7 +88,7 @@ docs/PLAN.md    plan validé
 
 L'agent lit `/proc`, les cgroups, `statvfs` et le socket Docker de la distro (pour `dockerd` natif). Il ne supprime que des dossiers de cache reconnus dans `/home` et `/root`, jamais les installations d'outils comme `.vscode-server` ou `.nvm`. Docker Desktop est joint par son pipe nommé.
 
-Les données (réglages, historique SQLite) sont dans `%APPDATA%\fr.romainlabed.devres`. Les clés d'API sont dans le Gestionnaire d'identifiants Windows.
+Les données (réglages, historique SQLite) sont dans `%APPDATA%\fr.romainlabed.devres`. Le jeton du serveur MCP est dans le Gestionnaire d'identifiants Windows.
 
 ## Développement (Windows, PowerShell)
 

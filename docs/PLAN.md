@@ -11,7 +11,7 @@ Tableau de bord RAM + stockage pour Windows, WSL et Docker. Open source, distrib
 | Design | Moderne, mode sombre et mode clair (+ suivre le système) |
 | Stockage | VHDX WSL, Docker, gros dossiers des distros, tous les volumes Windows avec drill-down à la demande |
 | Compactage | Sparse par défaut (sans admin) ; diskpart ponctuel avec UAC |
-| IA | v1, multi-fournisseurs (Claude, OpenAI, Ollama) |
+| IA | Agents de code installés dans WSL (Claude Code, Codex, Antigravity), sans clé d'API |
 | Exécution | Entièrement configurable ; défaut : barre des tâches + démarrage Windows + collecte en fond |
 
 ## Architecture
@@ -29,7 +29,7 @@ Tableau de bord RAM + stockage pour Windows, WSL et Docker. Open source, distrib
 │  ├ Moteur d'actions (confirmations, sauvegardes)     │
 │  ├ Helper élevé (même exe, --elevated, diskpart)     │
 │  ├ Historique SQLite                                 │
-│  └ IA : trait Provider (Claude, OpenAI, Ollama)      │
+│  └ IA : agents de code lancés dans WSL (agents.rs)   │
 └──────────────────────────────────────────────────────┘
 ```
 
@@ -95,16 +95,25 @@ Mode de collecte (fond / fenêtre ouverte), modules on/off, fréquences, mode pa
 
 ## IA
 
-Agent avec outils (`ai.rs`), Claude / OpenAI / Ollama, HTTP direct, clés dans le Gestionnaire d'identifiants Windows, masquage strict par défaut (pas de chemin Windows complet envoyé).
+L'assistant est un agent de code installé dans WSL, lancé par Atlas avec l'abonnement de l'utilisateur. Aucune clé d'API : celles des anciennes versions sont effacées du Gestionnaire d'identifiants au démarrage.
 
-- Registre commun (`tools.rs`) pour le panneau et le MCP. Outils de lecture (`tools::read`) : `overview` (tout le PC : processeur, cartes graphiques, disques, réseau, priorités, profils, tâches), `list_cleanups`, `list_processes` (tri RAM, processeur ou carte graphique), `history` (moyenne, pic et programmes responsables, 7 jours, noms et chiffres seulement), `find_dev_caches` (WSL + caches Windows npm/pip/yarn/go/gradle/maven/nuget/cargo, seuil d'inactivité), `find_duplicates` (taille → 64 Ko → contenu ; AppData, dossiers cachés et node_modules exclus ; la copie la plus ancienne est gardée).
-- L'IA ne lance rien elle-même : `propose_plan` cite des **ids d'offres** trouvées par DevRes (jamais un chemin ni une commande). Le panneau exécute selon les droits.
-- Niveaux d'action : sûr (se recrée ou s'annule : priorités du processeur), à vérifier (fermeture normale, arrêt, suppression), sensible (`force_kill` arrêt forcé d'une app Windows, `wsl_stop` compactage/sparse, `docker_volume`, `duplicates`).
-- Droits : Tout demander / Sûr en auto / Tout en auto. Chaque catégorie sensible a un interrupteur « toujours demander » (activé par défaut, avertissement de perte de données à la désactivation).
+- `agents.rs` : les trois protocoles en JSON par lignes. Claude Code : `claude -p` en stream-json ; Codex : `codex app-server` ; Antigravity : `agy acp`.
+- `ai.rs` : une seule conversation, gardée côté Rust (le panneau peut se fermer), dossier de travail `~/.atlas/assistant`, processus fermé après 5 min sans activité et à la fermeture d'Atlas. Modèles, efforts et limites viennent de l'agent lui-même.
+- Outils d'Atlas : serveur MCP réservé à l'assistant (port libre et jeton tirés à chaque lancement, écrits dans `assistant-mcp.json`), joint par `devres.exe --mcp-stdio <fichier>` lancé depuis WSL. Pas besoin du mode réseau `mirrored`.
+- Registre commun (`tools.rs`) pour le panneau et le MCP. Outils de lecture (`tools::read`) : `overview` (tout le PC : processeur, cartes graphiques, disques, réseau, priorités, profils, tâches), `list_cleanups`, `list_processes` (tri RAM, processeur ou carte graphique), `history` (moyenne, pic et programmes responsables, 7 jours), `find_dev_caches` (WSL + caches Windows npm/pip/yarn/go/gradle/maven/nuget/cargo, seuil d'inactivité), `find_duplicates` (taille → 64 Ko → contenu ; AppData, dossiers cachés et node_modules exclus ; la copie la plus ancienne est gardée).
+- `execute_actions` cite des **ids d'offres** trouvées par Atlas, jamais un chemin ni une commande. L'agent a aussi ses propres commandes (WSL et PowerShell).
+- Accès, valeur de départ dans les Paramètres, modifiable dans le panneau :
+
+| Accès | Actions d'Atlas | Claude Code | Codex | Antigravity |
+|---|---|---|---|---|
+| Demander | toutes confirmées | `manual` | `danger-full-access` + `untrusted` | `default` |
+| Automatique (défaut) | sensibles confirmées | `auto` | `workspace-write` + `on-request` + `auto_review` | `auto` |
+| Accès total | aucune confirmation | `bypassPermissions` | `danger-full-access` + `never` | `default`, Atlas répond oui à tout |
+
+- Actions sensibles : `force_kill` (arrêt forcé d'une app Windows), `wsl_stop` (compactage/sparse), `docker_volume`, `duplicates`. Chacune a un interrupteur « toujours demander », activé par défaut. Il ne couvre que les actions d'Atlas, pas les commandes de l'agent.
+- Plus de masquage : l'agent lit le PC lui-même, masquer les seuls outils d'Atlas ne garantissait rien.
 - Fichiers Windows → Corbeille ; caches de distro → suppression (ils se reconstruisent).
 - Journal : table `cleanups` avec la source (app, ai, mcp, auto) et le gain mesuré quand l'action le donne.
-- Consommation : table `ai_usage` (tokens entrée/sortie de chaque appel, par fournisseur et modèle, enregistrés dès l'appel payé, même si le tour échoue ensuite ; non purgée par la rétention). Coût estimé côté front avec les tarifs du catalogue de modèles ; le solde de crédits n'est pas accessible avec une clé API standard.
-- Claude : historique en ajout seul (blocs thinking renvoyés tels quels), tous les `tool_result` dans un seul message, `fallbacks: "default"` sur les modèles qui l'acceptent, gestion de `refusal`.
 
 ## Tâches automatiques (`rules.rs`)
 
@@ -131,7 +140,7 @@ Repo public (MIT), CI GitHub Actions Windows, `tauri-plugin-updater` signé, man
 | 4 | Historique SQLite, inactivité, Candidats |
 | 5 | Actions RAM + `.wslconfig` |
 | 6 | Actions stockage |
-| 7 | IA multi-fournisseurs, puis agent avec outils, panneau latéral, droits et serveur MCP |
+| 7 | IA : panneau latéral, outils, accès et serveur MCP ; puis agents de code de WSL à la place des clés d'API |
 | 8 | Tray, alertes, démarrage auto, modes de collecte |
 | 9 | Installeur, updater, winget |
 

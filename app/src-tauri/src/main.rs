@@ -9,5 +9,9 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("--elevated-prefetch") {
         std::process::exit(devres_lib::elevated::run_prefetch(&args[2..]));
     }
+    // Atlas's tools for the assistant, started by the agent itself in WSL
+    if args.get(1).map(String::as_str) == Some("--mcp-stdio") {
+        std::process::exit(devres_lib::mcp::run_stdio(args.get(2).map(String::as_str).unwrap_or("")));
+    }
     devres_lib::run()
 }

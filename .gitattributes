@@ -1,0 +1,2 @@
+# run by WSL: CRLF breaks its first line
+scripts/fake-agent/* text eol=lf

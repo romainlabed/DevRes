@@ -10,7 +10,7 @@ Le projet est côté Windows (`E:\ProjectDev\DevRes`). Depuis WSL, tout se lance
 ## Étapes
 
 1. Front (typage) : `cd /mnt/e/ProjectDev/DevRes/app && cmd.exe /c "npx tsc -b"`.
-2. Backend : `cd app/src-tauri && cmd.exe /c "cargo test --lib"` (57 tests : politique des droits IA, doublons, contrôles MCP…). `build.rs` compile l'agent musl automatiquement (`rust-lld`, cible `x86_64-unknown-linux-musl` requise : `rustup target add x86_64-unknown-linux-musl`).
+2. Backend : `cd app/src-tauri && cmd.exe /c "cargo test --lib"` (66 tests : accès de l'assistant, protocoles des agents, doublons, contrôles MCP…). `build.rs` compile l'agent musl automatiquement (`rust-lld`, cible `x86_64-unknown-linux-musl` requise : `rustup target add x86_64-unknown-linux-musl`).
 3. Agent : ses tests sont du code Linux. On compile sans exécuter côté Windows, puis on lance le binaire de test dans WSL :
    ```bash
    cd /mnt/e/ProjectDev/DevRes/agent && cmd.exe /c "cargo test --no-run --target x86_64-unknown-linux-musl"
@@ -26,11 +26,16 @@ L'app de debug lancée avec `DEVRES_DATA_DIR` (skill `verifier-ui`) et `"mcp": {
 3. Élicitation : `initialize` avec `"capabilities":{"elicitation":{}}`, `execute_actions` en `curl -N` en arrière-plan, lire l'id `devres-elicit-…` dans le flux SSE, puis POSTer `{"jsonrpc":"2.0","id":"<id>","result":{"action":"decline"}}` (ou `accept` + `"content":{"confirm":true}`) ; le résultat arrive sur le flux.
 4. Actions sensibles : uniquement sur des fichiers de test créés pour l'occasion (`find_duplicates` sur un dossier de `%TEMP%`), jamais sur un vrai VHDX ou volume.
 
-## Tester l'assistant IA sans clé ni appel payant
+## Tester l'assistant IA sans consommer de tokens
 
-App de debug isolée, réglages `ai.provider = "ollama"` et `ai.ollama_url = "http://127.0.0.1:11999"`, avec un petit serveur Node lancé côté Windows sur ce port. Il répond à chaque POST `/api/chat` par le tour suivant d'une liste écrite d'avance : `{"message":{"role":"assistant","content":"…","tool_calls":[{"function":{"name":"propose_plan","arguments":{"summary":"…","items":[{"id":"slow:<app>","reason":"…"}]}}}]}}`, puis un texte seul pour finir. Les vrais outils s'exécutent, et leurs résultats se lisent dans le POST suivant (`role: "tool"`).
-- Un id n'est accepté que si un outil de lecture l'a donné avant, dans le même scénario.
-- Cible des actions : un programme créé pour le test (copie de `node.exe` renommée, en boucle), jamais une vraie app. Remettre les réglages à la fin.
+`scripts/fake-agent/claude` imite `claude -p`. Lancer l'app de debug isolée avec `DEVRES_AGENT_PATH` = chemin **WSL** de ce dossier (ex. `/mnt/e/ProjectDev/DevRes.worktrees/<slug>/scripts/fake-agent`), choisir Claude Code, puis envoyer un message contenant :
+- `ask` : demande à lancer une commande (Autoriser, Toujours, Refuser) ; `question` : pose une question ; `slow` : travaille jusqu'à l'arrêt ; autre texte : répond.
+- `plan` : passe par le vrai pont `devres.exe --mcp-stdio`, lit les programmes et agit **seulement** sur un programme nommé `devres-dummy…` (copie de `node.exe` renommée, en boucle, créée pour le test). Jamais une vraie app.
+
+Avec les vrais agents (consomme l'abonnement de l'utilisateur) : petit modèle, demande sans effet. Pièges constatés :
+- PowerShell lancé depuis un agent attend l'entrée standard : ajouter `< /dev/null`. Mettre la commande entre guillemets simples, sinon le shell remplace `$env:`.
+- Antigravity en mode `auto` ne voit pas Windows depuis son bac à sable : il doit demander `BypassSandbox` (le prompt système le dit).
+- Les clés d'API des anciennes versions ne sont pas effacées quand `DEVRES_DATA_DIR` est défini : une instance de test ne touche pas au Gestionnaire d'identifiants.
 
 ## Pièges
 

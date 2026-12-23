@@ -1,5 +1,6 @@
 //! Local MCP server for coding agents (Claude Code…): Streamable HTTP on 127.0.0.1, one JSON-RPC message per POST.
-//! Same tools and offers as the assistant panel. The client approves its own tool calls; sensitive actions also
+//! The assistant panel uses it too, through its own port and token (`for_assistant`), relayed on stdio by `run_stdio`.
+//! The client approves its own tool calls; sensitive actions also
 //! ask the person through MCP elicitation, and are refused when the client cannot ask. Stopping WSL is never offered.
 
 use crate::collector::State;
@@ -24,7 +25,7 @@ static PENDING: LazyLock<Mutex<HashMap<String, mpsc::Sender<Value>>>> = LazyLock
 /// "" when listening, else why not
 pub static STATUS: LazyLock<Mutex<String>> = LazyLock::new(Default::default);
 
-fn random_hex(n: usize) -> String {
+pub fn random_hex(n: usize) -> String {
     let mut s = String::new();
     let mut i = 0u64;
     while s.len() < n {
@@ -36,7 +37,7 @@ fn random_hex(n: usize) -> String {
     s
 }
 
-/// Bearer token, kept in the Windows Credential Manager next to the AI keys.
+/// Bearer token, kept in the Windows Credential Manager .
 pub fn token() -> String {
     ai::key(TOKEN_KEY).unwrap_or_else(|_| regen_token())
 }
@@ -80,7 +81,7 @@ pub fn run(app: AppHandle) {
                         let app = app.clone();
                         std::thread::spawn(move || {
                             let _ = s.set_nonblocking(false);
-                            handle(&app, s, port);
+                            handle(&app, s, port, None);
                         });
                     }
                     Err(_) => std::thread::sleep(Duration::from_millis(80)),
@@ -150,14 +151,69 @@ fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-fn handle(app: &AppHandle, mut s: TcpStream, port: u16) {
+/// The assistant's own way in: a free port and a token of this launch, in a file only this Windows user can read.
+/// Separate from the server of the settings, which may be off. Returns the file's path, for `--mcp-stdio`.
+pub fn for_assistant(app: &AppHandle) -> Result<String, String> {
+    static FILE: Mutex<Option<String>> = Mutex::new(None);
+    let mut file = FILE.lock().unwrap();
+    if let Some(f) = &*file {
+        return Ok(f.clone());
+    }
+    let l = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
+    let port = l.local_addr().map_err(|e| e.to_string())?.port();
+    let token = random_hex(48);
+    let path = app.state::<State>().dir.join("assistant-mcp.json");
+    std::fs::write(&path, json!({ "port": port, "token": token }).to_string()).map_err(|e| e.to_string())?;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let (app, token) = (app.clone(), token.clone());
+            std::thread::spawn(move || handle(&app, s, port, Some(&token)));
+        }
+    });
+    let path = path.display().to_string();
+    *file = Some(path.clone());
+    Ok(path)
+}
+
+/// MCP on stdin/stdout, relayed to the running app. The agent starts it from WSL, whatever its network mode.
+pub fn run_stdio(file: &str) -> i32 {
+    let Some(cfg) = std::fs::read(file).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else {
+        eprintln!("cannot read {file}");
+        return 2;
+    };
+    let url = format!("http://127.0.0.1:{}/mcp", cfg["port"]);
+    let auth = format!("Bearer {}", cfg["token"].as_str().unwrap_or(""));
+    let mut calls = Vec::new();
+    for line in std::io::stdin().lines().map_while(Result::ok) {
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+        let (url, auth) = (url.clone(), auth.clone());
+        // a call may wait for the user: the next ones must not
+        calls.push(std::thread::spawn(move || {
+            let r = ureq::post(&url).header("authorization", &auth).send_json(&msg).map_err(|e| e.to_string()).and_then(|mut r| r.body_mut().read_to_string().map_err(|e| e.to_string()));
+            let out = match (r, msg.get("id")) {
+                (_, None) => return,
+                (Ok(t), _) if !t.is_empty() => t,
+                (Ok(_), _) => return,
+                (Err(e), Some(id)) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": format!("Atlas does not answer: {e}") } }).to_string(),
+            };
+            let mut o = std::io::stdout().lock();
+            let _ = writeln!(o, "{out}").and_then(|_| o.flush());
+        }));
+        calls.retain(|c| !c.is_finished());
+    }
+    0
+}
+
+/// `assistant`: token of the assistant's own port, None for the server of the settings.
+fn handle(app: &AppHandle, mut s: TcpStream, port: u16, assistant: Option<&str>) {
     let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
     let Some(req) = read_req(&s) else { return };
     if !local_origin(&req.headers, port) {
         return respond(&mut s, "403 Forbidden", &[], None);
     }
     let auth = req.headers.get("authorization").map(String::as_str).unwrap_or("");
-    if !same(auth, &format!("Bearer {}", token())) {
+    if !same(auth, &format!("Bearer {}", assistant.map(String::from).unwrap_or_else(token))) {
         return respond(&mut s, "401 Unauthorized", &[("WWW-Authenticate", "Bearer".into())], None);
     }
     if req.path.split('?').next() != Some("/mcp") {
@@ -210,13 +266,23 @@ fn handle(app: &AppHandle, mut s: TcpStream, port: u16) {
         }
         "ping" => respond(&mut s, "200 OK", &[], Some(&ok(json!({})))),
         "tools/list" => {
-            let actions = app.state::<State>().settings.read().unwrap().mcp.actions;
-            respond(&mut s, "200 OK", &[], Some(&ok(json!({ "tools": tool_list(actions) }))));
+            let tools = match assistant {
+                Some(_) => ai::tool_defs().into_iter().map(describe).collect(),
+                None => tool_list(app.state::<State>().settings.read().unwrap().mcp.actions),
+            };
+            respond(&mut s, "200 OK", &[], Some(&ok(json!({ "tools": tools }))));
         }
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            if name == "execute_actions" {
+            if assistant.is_some() {
+                let r = ai::run_tool(app, name, &args);
+                let r = match &r {
+                    Ok(v) => text_result(v, false),
+                    Err(e) => text_result(&json!(e), true),
+                };
+                respond(&mut s, "200 OK", &[], Some(&ok(r)));
+            } else if name == "execute_actions" {
                 let elicit = sid.and_then(|s| SESSIONS.lock().unwrap().get(&s).copied()).unwrap_or(false);
                 execute(app, s, id, &args, elicit);
             } else {
@@ -228,11 +294,15 @@ fn handle(app: &AppHandle, mut s: TcpStream, port: u16) {
     }
 }
 
+fn describe((n, d, sc): (&str, &str, Value)) -> Value {
+    json!({ "name": n, "description": d, "inputSchema": sc, "annotations": { "readOnlyHint": n != "execute_actions" } })
+}
+
 fn tool_list(actions: bool) -> Vec<Value> {
     let mut out: Vec<Value> = ai::tool_defs()
         .into_iter()
-        .filter(|(n, _, _)| !n.starts_with("propose_"))
-        .map(|(n, d, sc)| json!({ "name": n, "description": d, "inputSchema": sc, "annotations": { "readOnlyHint": true } }))
+        .filter(|(n, _, _)| !n.starts_with("propose_") && *n != "execute_actions")
+        .map(describe)
         .collect();
     if actions {
         out.push(json!({
