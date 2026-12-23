@@ -28,9 +28,9 @@ L'app est une WebView2 : on l'ouvre avec un port de debug et un script Node pilo
 
 ## Panneau IA (bouton flottant en bas à droite)
 
-- Ouvrir : `document.querySelector('.ai-fab').click()` ; onglets : `.ai-bar .seg button` ; fermer sans clic : retirer la classe `open` de `.ai-panel`.
-- Ne pas cliquer sur une suggestion (`.ai-prompt`) ni envoyer de message : l'app de test partage le Gestionnaire d'identifiants avec l'app installée, donc l'appel part vraiment vers l'API avec la clé de l'utilisateur (coût). `window.__TAURI_INTERNALS__.invoke` n'est pas remplaçable (propriété non writable) : impossible de simuler `ai_chat` par CDP.
-- Si une vraie réponse est nécessaire, demander d'abord à l'utilisateur ; garder le profil de test en « Tout demander » pour que rien ne s'exécute.
+- Ouvrir : `document.querySelector('.ai-fab').click()`. Choix de l'agent, du modèle et de l'effort : `.ai-pick` ; accès : `.ai-access`.
+- Envoyer un message consomme l'abonnement de l'utilisateur, et l'agent peut agir sur le PC. Pour une vérification visuelle, utiliser le faux agent (`DEVRES_AGENT_PATH`, skill `build-test`).
+- Si une vraie réponse est nécessaire, demander d'abord à l'utilisateur ; accès « Demander », petit modèle, demande sans effet.
 
 ## Depuis un worktree
 
