@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod agents;
 pub mod apps;
 pub mod applog;
 pub mod ai;
@@ -63,6 +64,9 @@ pub fn run() {
                 None => app.path().app_data_dir()?,
             };
             let first_run = !settings::path(&dir).exists();
+            if std::env::var_os("DEVRES_DATA_DIR").is_none() {
+                ai::forget_api_keys();
+            }
             applog::init(&dir);
             applog::write("INFO", "app", &format!("Atlas {} started", env!("CARGO_PKG_VERSION")));
             let st = State::new(dir);
@@ -150,14 +154,13 @@ pub fn run() {
             commands::scan_dir,
             commands::scanning,
             commands::get_scan,
-            commands::ai_has_key,
-            commands::ai_ollama_models,
-            commands::ai_set_key,
-            commands::ai_preview,
-            commands::ai_chat,
+            commands::ai_state,
+            commands::ai_agents,
+            commands::ai_send,
+            commands::ai_answer,
+            commands::ai_interrupt,
             commands::ai_reset,
-            commands::ai_usage,
-            commands::ai_execute,
+            commands::ai_access,
             commands::mcp_info,
             commands::mcp_regen_token,
             commands::app_version,
@@ -185,6 +188,7 @@ pub fn run() {
         .expect("error while building Atlas")
         .run(|app, e| {
             if matches!(e, RunEvent::Exit) {
+                ai::shutdown(&app.state::<State>());
                 priority::restore(&app.state::<State>());
                 notify::clear();
             }

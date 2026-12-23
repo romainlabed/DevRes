@@ -8,7 +8,8 @@ import { StyleChoice, styleName } from "../stylechoice";
 import { useT } from "../i18n";
 import { BusyIcon, Card, PillMenu, RangeField, Seg, Setting, Switch, useRunner, useUi } from "../ui";
 import { RulesCard } from "./Rules";
-import { AiProviderCard, AiRightsCard, AiUsageCard, McpCard } from "./Ai";
+import { AiAgentCard, AiRightsCard, AiStatusCard, McpCard } from "./Ai";
+import { useAgents } from "../agents";
 
 type Tab = "appearance" | "auto" | "general" | "modules" | "storage" | "programs" | "alerts" | "ai" | "integration" | "updates" | "logs";
 
@@ -76,6 +77,7 @@ export default function Settings() {
   const al = (p: Partial<S["alerts"]>) => update({ alerts: { ...s.alerts, ...p } });
   const cp = (p: Partial<S["cpu"]>) => update({ cpu: { ...s.cpu, ...p } });
   const pr = (p: Partial<S["programs"]>) => update({ programs: { ...s.programs, ...p } });
+  const agents = useAgents(tab === "ai");
   const volumes = snap?.storage?.volumes ?? [];
 
   const sections: [Tab, string, string, ReactNode, ReactNode][] = [
@@ -179,7 +181,6 @@ export default function Settings() {
       </Card>
       <Card title={t("Extras")} icon={<Wrench size={16} />}>
         <Setting title={t("Toolchains en plusieurs versions")} desc={t("JDK, SDK .NET, Python, Node.js, Unity, Visual Studio, SDK Android.")}><Switch checked={s.programs.toolchains} onChange={(v) => pr({ toolchains: v })} /></Setting>
-        <Setting title={t("Envoyer la liste des programmes à l'IA")} desc={t("Noms, tailles, dates : l'assistant peut recommander quoi désinstaller, jamais le faire.")}><Switch checked={s.programs.ai} onChange={(v) => pr({ ai: v })} /></Setting>
         <Setting title={t("Mises à jour avec winget")}><Switch checked={s.programs.winget} onChange={(v) => pr({ winget: v })} /></Setting>
         <Setting title={t("Vérification des mises à jour")} desc={t("Auto : au lancement d'Atlas, puis toutes les 6 h.")}>
           <Seg value={s.programs.winget_every} onChange={(v) => pr({ winget_every: v })} options={[["manual", t("Manuelle")], ["auto", t("Auto")], ["daily", t("Quotidienne")], ["weekly", t("Hebdomadaire")]]} />
@@ -196,9 +197,9 @@ export default function Settings() {
       </Card>
     )],
     ["auto", t("Tâches automatiques"), t("Atlas agit ou vous prévient tout seul quand le PC sature."), <Zap size={17} />, <RulesCard />],
-    ["ai", t("Assistant IA"), t("Fournisseur, modèle, consommation et droits accordés au panneau IA."), <Sparkles size={17} />, (<>
-      <AiProviderCard />
-      <AiUsageCard />
+    ["ai", t("Assistant IA"), t("Agent, modèle, limites de l'abonnement et accès au PC."), <Sparkles size={17} />, (<>
+      <AiAgentCard agents={agents} />
+      <AiStatusCard agents={agents} />
       <AiRightsCard />
     </>)],
     ["integration", t("Intégration"), t("Connecter Atlas à Claude Code et aux autres agents de code."), <Plug size={17} />, <McpCard />],

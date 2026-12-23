@@ -311,73 +311,46 @@ pub fn get_scan(st: tauri::State<State>, key: String) -> Option<Value> {
 
 // ---------- AI ----------
 
+/// The conversation, with everything the panel needs to show it.
 #[tauri::command]
-pub async fn ai_ollama_models(url: String) -> R<Vec<String>> {
-    tauri::async_runtime::spawn_blocking(move || ai::ollama_models(&url)).await.map_err(|e| e.to_string())?
+pub fn ai_state(st: tauri::State<State>) -> Value {
+    ai::view(&st)
+}
+
+/// Models, limits and problems of each agent: as last seen, or read again from the agents (starts them, no tokens).
+#[tauri::command]
+pub async fn ai_agents(app: AppHandle, refresh: bool) -> R<Value> {
+    tauri::async_runtime::spawn_blocking(move || if refresh { ai::refresh(&app) } else { Ok(ai::agents_info(&app.state::<State>())) }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn ai_has_key(provider: String) -> bool {
-    provider == "ollama" || ai::has_key(&provider)
+pub fn ai_send(app: AppHandle, text: String) -> R<()> {
+    ai::send(&app, &text)
+}
+
+/// Answer to a permission, a question, or a list of Atlas actions.
+#[tauri::command]
+pub fn ai_answer(st: tauri::State<State>, id: String, answer: crate::agents::Answer) {
+    ai::answer(&st, id, answer)
 }
 
 #[tauri::command]
-pub fn ai_set_key(provider: String, key: String) -> R<()> {
-    ai::set_key(&provider, key.trim())
+pub fn ai_interrupt(st: tauri::State<State>) {
+    ai::interrupt(&st)
 }
 
 #[tauri::command]
-pub async fn ai_preview(app: AppHandle) -> R<Value> {
-    blocking(app, |st| {
-        let cfg = st.settings.read().unwrap().ai.clone();
-        Ok(ai::payload(st, &cfg))
-    })
-    .await
+pub fn ai_reset(app: AppHandle) {
+    ai::reset(&app)
 }
 
-/// One message to the assistant: runs its tool loop, returns events (text, tool, plan).
+/// Access of this conversation only; the one of the settings comes back with the next one.
 #[tauri::command]
-pub async fn ai_chat(app: AppHandle, text: String) -> R<Value> {
-    tauri::async_runtime::spawn_blocking(move || ai::chat(&app.state::<State>(), &text)).await.map_err(|e| e.to_string())?
+pub fn ai_access(app: AppHandle, access: String) -> R<()> {
+    ai::set_access(&app, &access)
 }
 
-#[tauri::command]
-pub fn ai_usage(st: tauri::State<State>, secs: i64) -> R<Vec<Value>> {
-    history::ai_usage(&st.db.lock().unwrap(), secs).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn ai_reset(st: tauri::State<State>) {
-    ai::reset(&st)
-}
-
-/// Runs plan items. `approved`: the user clicked to run them; otherwise only what the autonomy allows runs.
-/// `declined` ids are only reported to the model.
-#[tauri::command]
-pub async fn ai_execute(app: AppHandle, ids: Vec<String>, approved: bool, declined: Vec<String>) -> R<Vec<Value>> {
-    let h = app.clone();
-    let r = blocking(app, move |st| {
-        let cfg = st.settings.read().unwrap().ai.clone();
-        let res = tools::run_offers(st, &ids, "ai", |o| {
-            if !approved && tools::needs_confirm(&cfg, &o["action"]) { Err("needs the user's approval".into()) } else { Ok(()) }
-        });
-        let mut note: Vec<String> = res.iter().map(|r| match r["ok"].as_bool() {
-            Some(true) => format!("done {} ({})", r["id"], ai::human_bytes(r["measured"].as_u64().or(r["estimated"].as_u64()).unwrap_or(0))),
-            _ => format!("failed {}: {}", r["id"], r["error"].as_str().unwrap_or("")),
-        }).collect();
-        note.extend(declined.iter().map(|d| format!("declined by the user {d}")));
-        if !note.is_empty() {
-            ai::add_note(st, note.join("; "));
-        }
-        Ok(res)
-    })
-    .await;
-    let _ = h.emit("journal", ());
-    let _ = h.emit("settings-changed", ()); // priorities
-    r
-}
-
-/// CPU priority of a Windows app: first | slow | normal. The Cancel button of the assistant's plan.
+/// CPU priority of a Windows app: first | slow | normal. The Cancel button of the assistant's actions.
 #[tauri::command]
 pub fn set_priority(app: AppHandle, st: tauri::State<State>, name: String, to: String) -> R<()> {
     tools::set_priority(&st, &name, &to)?;

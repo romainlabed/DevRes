@@ -35,31 +35,35 @@ impl Default for Alerts {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Ai {
-    /// claude | openai | ollama
-    pub provider: String,
-    /// empty = provider default
-    pub model: String,
-    pub ollama_url: String,
-    /// strict = only names and aggregated numbers; args = masked command lines too
-    pub masking: String,
-    /// what runs without asking: ask (nothing) | safe (actions that come back on their own) | all (all but sensitive ones)
-    pub autonomy: String,
-    /// sensitive categories that always ask, whatever the autonomy: wsl_stop, docker_volume, duplicates
+    /// claude | codex | antigravity (agents.rs)
+    pub agent: String,
+    /// per agent; the lists come from the agents themselves
+    pub choices: HashMap<String, Choice>,
+    /// what the agent may do: ask (approve everything) | auto (its own safety checks) | full (never asks)
+    pub access: String,
+    /// WSL distro it runs in, empty = the default one
+    pub distro: String,
+    /// sensitive Atlas actions that ask unless the access is full: wsl_stop, force_kill, docker_volume, duplicates
     pub confirm: HashMap<String, bool>,
 }
 impl Default for Ai {
     fn default() -> Self {
-        Self {
-            provider: "claude".into(),
-            model: String::new(),
-            ollama_url: "http://localhost:11434".into(),
-            masking: "strict".into(),
-            autonomy: "ask".into(),
-            confirm: HashMap::new(),
-        }
+        Self { agent: "claude".into(), choices: HashMap::new(), access: "auto".into(), distro: String::new(), confirm: HashMap::new() }
     }
 }
+
+/// Model and effort of an agent, empty = its own default.
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct Choice {
+    pub model: String,
+    pub effort: String,
+}
+
 impl Ai {
+    pub fn choice(&self, agent: &str) -> Choice {
+        self.choices.get(agent).cloned().unwrap_or_default()
+    }
     /// Sensitive categories ask by default: turning one off is an explicit choice.
     pub fn always_confirm(&self, category: &str) -> bool {
         self.confirm.get(category).copied().unwrap_or(true)
@@ -82,8 +86,6 @@ pub struct Programs {
     /// "used recently" warning before an uninstall
     pub recent_days: u32,
     pub toolchains: bool,
-    /// send the program list to the AI
-    pub ai: bool,
     pub winget: bool,
     /// manual | auto (at launch, then every 6 h) | daily | weekly
     pub winget_every: String,
@@ -98,7 +100,7 @@ impl Default for Programs {
     fn default() -> Self {
         Self {
             show_system: false, allow_critical: false, prefetch: false, candidates: true, idle_days: 90, min_size_gb: 1.0,
-            recent_days: 7, toolchains: true, ai: false, winget: true, winget_every: "auto".into(), winget_auto_set: false, quiet: false,
+            recent_days: 7, toolchains: true, winget: true, winget_every: "auto".into(), winget_auto_set: false, quiet: false,
             restore_point: true, leftovers: true,
         }
     }

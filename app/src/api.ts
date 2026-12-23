@@ -59,10 +59,7 @@ export type Settings = {
   exclusions: string[];
   alerts: { enabled: boolean; wsl_total_gb: number; wsl_cache_gb: number; disk_free_pct: number; vhdx_bloat_gb: number };
   retention_days: number;
-  ai: {
-    provider: "claude" | "openai" | "ollama"; model: string; ollama_url: string; masking: "strict" | "args";
-    autonomy: Autonomy; confirm: Partial<Record<Sensitive, boolean>>;
-  };
+  ai: { agent: AgentId; choices: Partial<Record<AgentId, { model: string; effort: string }>>; access: Access; distro: string; confirm: Partial<Record<Sensitive, boolean>> };
   mcp: { enabled: boolean; port: number; actions: boolean };
   programs: ProgramsCfg;
   cpu: { hog_pct: number; hog_minutes: number; chart_pct: number; hog_ignored: string[]; protect: string[]; slow: string[] };
@@ -85,7 +82,7 @@ export type StepResult = { kind: string; name: string; ok: boolean; error?: stri
 export type ProfilesState = { saved: { active: string; since: number }; shortcuts: Record<string, string> };
 export type ProgramsCfg = {
   show_system: boolean; allow_critical: boolean; prefetch: boolean; candidates: boolean; idle_days: number; min_size_gb: number;
-  recent_days: number; toolchains: boolean; ai: boolean; winget: boolean; winget_every: "manual" | "auto" | "daily" | "weekly";
+  recent_days: number; toolchains: boolean; winget: boolean; winget_every: "manual" | "auto" | "daily" | "weekly";
   quiet: boolean; restore_point: boolean; leftovers: boolean;
 };
 export type Risk = "ok" | "info" | "warn" | "danger" | "critical";
@@ -105,7 +102,16 @@ export type ProgramsList = {
   android: { kind: string; name: string; path: string; size: number; mtime: number }[];
 };
 export type WingetUpdate = { name: string; id: string; version: string; available: string };
-export type Autonomy = "ask" | "safe" | "all";
+export type AgentId = "claude" | "codex" | "antigravity";
+/** What the agent may do: approve everything, its own safety checks, or no question at all. */
+export type Access = "ask" | "auto" | "full";
+export type Limit = { minutes: number | null; used: number; resets_at: number | null; name: string | null };
+/** What an agent says about itself (agents.rs); `error`: agent_missing, not_signed_in, or its own words. */
+export type AgentInfo = {
+  models?: { value: string; id?: string; name: string; efforts?: string[] | null; default?: boolean; effort?: string }[];
+  defaults?: { model: string | null; effort: string | null } | null; limits?: Limit[] | null; error?: string | null; checked_at?: number;
+};
+export type AgentsInfo = Partial<Record<AgentId, AgentInfo>>;
 export type Sensitive = "wsl_stop" | "force_kill" | "docker_volume" | "duplicates";
 export type Action =
   | { type: "drop_caches" }
@@ -120,11 +126,24 @@ export type Action =
   | { type: "kill"; distro: string; pid: number }
   | { type: "uninstall"; key: string };
 export type Candidate = { id: string; kind: string; resource: "ram" | "disk"; label: string; detail: string; gain: number; idle_secs: number | null; action: Action };
-/** A suggestion the assistant put in its plan (Candidate + policy). */
+/** An Atlas action the assistant wants to run (Candidate + policy). */
 export type Offer = Omit<Candidate, "action"> & { action: Action | { type: "win_close" | "priority"; name: string }; cpu?: number | null; level: "safe" | "risky" | "sensitive"; category: Sensitive | "unknown" | null; confirm: boolean; reason?: string };
-export type AiEvent = { type: "text"; text: string } | { type: "tool"; name: string } | { type: "plan"; summary: string; items: Offer[] } | { type: "profile"; summary: string; profile: Profile }
-  | { type: "switch"; id: string; name: string | null } | { type: "rule"; summary: string; rule: Rule };
-export type ExecResult = { id: string; label?: string; ok: boolean; error?: string; estimated?: number; measured?: number | null; undo?: "first" | "slow" | "normal" | null };
+export type Question = { question: string; header?: string; multiSelect?: boolean; options?: { label: string; description?: string }[] };
+/** The agent waits for this answer. */
+export type Ask = { id: string; kind: "permission" | "question" | "plan"; act: "edit" | "command" | "other"; tool: string; detail: string; paths: string[]; questions: Question[] | null };
+export type AiTool = { tool: string; act: string; title: string; status: "running" | "done" | "failed"; output?: string; diffs?: { path: string; diff: string }[] };
+export type AiPlan = { summary: string; items: Offer[]; results: ExecResult[]; running: string[]; waiting: boolean };
+export type AiEntry = { key: string } & (
+  | { kind: "user" | "text" | "error"; data: { text: string } }
+  | { kind: "notice"; data: { code: string; text?: string } }
+  | { kind: "tool"; data: AiTool }
+  | { kind: "plan"; data: AiPlan }
+  | { kind: "profile"; data: { summary: string; profile: Profile } }
+  | { kind: "switch"; data: { id: string; name: string | null } }
+  | { kind: "rule"; data: { summary: string; rule: Rule } });
+/** The conversation (ai.rs); state "" = nothing runs. */
+export type AiState = { state: "" | "working" | "waiting"; asks: Ask[]; context: number; context_window: number | null };
+export type ExecResult = { id: string; label?: string; ok: boolean; declined?: boolean; error?: string; estimated?: number; measured?: number | null; undo?: "first" | "slow" | "normal" | null };
 export type Cleanup = { ts: number; kind: string; label: string; gain: number; source: "app" | "ai" | "mcp" | "auto" };
 export type TreeNode = { name: string; path: string | null; size: number; dir?: boolean; children?: TreeNode[]; color?: string; sub?: string; icon?: string };
 export type Sample = { ts: number; win_used: number; win_total: number; standby: number; compressed: number; wsl_real: number; wsl_cache: number; docker_mem: number; cpu: number | null };
